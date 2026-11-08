@@ -649,6 +649,28 @@ and every key buffer goes back to the pool when the sessions are freed."
            (check "no longer unreachable" (cl-nostr.pool::pool-unreachable pool) '()))
       (setf (symbol-function sym) orig))))
 
+;;; ---- pool-publish names the relay in each OK -----------------------------
+;;; DOLIST may assign one binding (modus does, and binds it to NIL for the result form), so a
+;;; closure over its variable saw NIL.
+
+(defun test-pool-publish-on-ok-relay ()
+  (format t "~&-- pool-publish: ON-OK gets the relay that answered --~%")
+  (let* ((pool (cl-nostr.pool::%make-pool))
+         (a (cl-nostr.relay::%make-relay :url "wss://a.test"))
+         (b (cl-nostr.relay::%make-relay :url "wss://b.test"))
+         (kp (cl-nostr.keys:generate-keypair))
+         (ev (cl-nostr.event:build-event kp 1 "x"))
+         (heard '()))
+    (setf (cl-nostr.relay::relay-connected-p a) t (cl-nostr.relay::relay-connected-p b) t
+          (cl-nostr.pool::pool-relays pool) (list a b))
+    ;; no sockets: each send fails (ignored), but the OK callback is registered first
+    (cl-nostr.pool:pool-publish pool ev :on-ok (lambda (relay acc msg) (declare (ignore msg))
+                                                 (push (list (and relay (cl-nostr.relay:relay-url relay)) acc) heard)))
+    (dolist (r (list a b))
+      (cl-nostr.relay::%dispatch r (format nil "[\"OK\",\"~a\",true,\"\"]" (cl-nostr.event:event-id ev))))
+    (check "each OK names its own relay"
+           (sort (mapcar #'first heard) #'string<) '("wss://a.test" "wss://b.test"))))
+
 (defun run ()
   (setf *pass* 0 *fail* 0)
   (format t "~&=== cl-nostr offline gate ===~%")
@@ -675,6 +697,7 @@ and every key buffer goes back to the pool when the sessions are freed."
   (test-udp-encrypted)
   (test-double-ratchet)
   (test-pool-retries-unreachable)
+  (test-pool-publish-on-ok-relay)
   (format t "~%=== ~d passed, ~d failed ===~%" *pass* *fail*)
   (when (plusp *fail*) (error "cl-nostr offline gate: ~d failures" *fail*))
   t)

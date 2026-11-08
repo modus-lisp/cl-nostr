@@ -214,10 +214,14 @@ whose socket has gone away swallows the frame without signalling, and a process 
 exits here exits before any relay has answered.  Use POOL-PUBLISH-SYNC whenever the
 answer matters."
   (dolist (relay (%relays pool) (cl-nostr.event:event-id event))
-    (ignore-errors
-     (r:publish relay event
-                :on-ok (when on-ok
-                         (lambda (accepted msg) (funcall on-ok relay accepted msg)))))))
+    ;; REBOUND for the closure.  Whether DOLIST makes a fresh binding per iteration is the
+    ;; implementation's choice (CLHS DOLIST); modus assigns one binding, and binds it to NIL for
+    ;; the result form -- so every ON-OK was told the relay was NIL.
+    (let ((relay relay))
+      (ignore-errors
+       (r:publish relay event
+                  :on-ok (when on-ok
+                           (lambda (accepted msg) (funcall on-ok relay accepted msg))))))))
 
 ;;; ---- publishing you can believe --------------------------------------------
 ;;; The relay's OK reply is the ONLY evidence that an event was published.  A send
