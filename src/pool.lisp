@@ -13,6 +13,7 @@
   (subs '() :type list)          ; stored subscription specs, re-sent to a relay on reconnect
   (verify t)                     ; TLS verification, remembered for reconnects
   (watcher nil)                  ; keepalive + reconnect thread
+  (retry '() :type list)         ; (url next-time . delay) per unreachable url: when to try it again
   (lock (bt:make-lock "pool")))
 
 (defparameter *pool-watch-interval* 20
@@ -124,10 +125,15 @@ one thread per call without this."
      (r:subscribe relay (getf spec :filters)
                   :on-event (getf spec :dedup) :on-eose (getf spec :on-eose)))))
 
+(defparameter *unreachable-retry-max* 600
+  "Longest wait, in seconds, between tries at a relay that has never connected.  The wait starts
+at *POOL-WATCH-INTERVAL* and doubles per failure up to this.")
+
 (defun %pool-sweep (pool)
-  "One pass: ping connected relays; reconnect + re-subscribe disconnected ones.
-Reconnects happen OUTSIDE the pool lock (the handshake blocks), swapping the fresh
-relay into its cons cell in place so publish/subscribe keep seeing a live list."
+  "One pass: ping connected relays; reconnect + re-subscribe disconnected ones; try again the
+relays that never connected at all.  Reconnects happen OUTSIDE the pool lock (the handshake
+blocks), swapping the fresh relay into its cons cell in place so publish/subscribe keep seeing a
+live list."
   (let ((cells (bt:with-lock-held ((pool-lock pool))
                  (loop for cell on (pool-relays pool) collect cell))))
     (dolist (cell cells)
@@ -137,7 +143,43 @@ relay into its cons cell in place so publish/subscribe keep seeing a live list."
             (let ((fresh (%connect-with-timeout (r:relay-url relay) (pool-verify pool) nil 10)))
               (when fresh
                 (bt:with-lock-held ((pool-lock pool)) (setf (car cell) fresh))
-                (%resubscribe pool fresh))))))))
+                ;; the dead one still holds its socket (and, on modus, a place in the pump's
+                ;; list): release both
+                (ignore-errors (r:close-relay relay))
+                (%resubscribe pool fresh)))))))
+  (%pool-retry-unreachable pool))
+
+(defun %pool-retry-unreachable (pool)
+  "Try again each relay MAKE-POOL could not connect, on a doubling schedule.  One that answers
+joins the pool with every stored subscription.
+
+A RELAY DOWN AT START USED TO BE DOWN FOR GOOD.  Only relays that had connected once were ever
+revisited, so a process that booted while one of its relays answered 502 (which a relay behind a
+CDN does, for minutes at a time) listened on the rest for the whole of its life -- and anybody
+who published only there, or read only there, was talking to a process that would never hear
+them."
+  (let ((now (get-internal-real-time))
+        (due '()))
+    (bt:with-lock-held ((pool-lock pool))
+      (dolist (url (pool-unreachable pool))
+        (let ((e (assoc url (pool-retry pool) :test #'string=)))
+          (unless e
+            (setf e (list* url now *pool-watch-interval*))
+            (push e (pool-retry pool)))
+          (when (>= now (cadr e)) (push url due)))))
+    (dolist (url due)
+      (let ((fresh (%connect-with-timeout url (pool-verify pool) nil 10)))
+        (bt:with-lock-held ((pool-lock pool))
+          (if fresh
+              (setf (pool-relays pool) (append (pool-relays pool) (list fresh))
+                    (pool-unreachable pool) (remove url (pool-unreachable pool) :test #'string=)
+                    (pool-retry pool) (remove url (pool-retry pool) :key #'car :test #'string=))
+              (let ((e (assoc url (pool-retry pool) :test #'string=)))
+                (when e
+                  (setf (cadr e) (+ (get-internal-real-time)
+                                    (* (cddr e) internal-time-units-per-second))
+                        (cddr e) (min *unreachable-retry-max* (* 2 (cddr e))))))))
+        (when fresh (%resubscribe pool fresh))))))
 
 (defun %pool-watch-loop (pool)
   (loop (sleep *pool-watch-interval*) (ignore-errors (%pool-sweep pool))))

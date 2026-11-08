@@ -609,6 +609,46 @@ and every key buffer goes back to the pool when the sessions are freed."
       (declare (ignore allocated))
       (check-true "every key buffer went back to the pool" (>= free free0)))))
 
+
+;;; ---- pool: a relay that was down at start is tried again ----------------
+;;; MAKE-POOL remembers a url it could not connect.  The sweep used to revisit only relays that
+;;; had connected once, so one down at start stayed out of the pool for the life of the process.
+
+(defun test-pool-retries-unreachable ()
+  (format t "~&-- pool: unreachable relays are retried --~%")
+  (let* ((pool (cl-nostr.pool::%make-pool))
+         (url "wss://relay.invalid")
+         (tries 0) (answer nil)
+         (sym 'cl-nostr.pool::%connect-with-timeout)
+         (orig (symbol-function sym)))
+    (setf (cl-nostr.pool::pool-unreachable pool) (list url))
+    (unwind-protect
+         (progn
+           (setf (symbol-function sym)
+                 (lambda (u verify on-notice timeout)
+                   (declare (ignore verify on-notice timeout))
+                   (incf tries)
+                   (and answer (cl-nostr.relay::%make-relay :url u))))
+           ;; first sweep: still down -- stays unreachable, next try backed off
+           (cl-nostr.pool::%pool-retry-unreachable pool)
+           (check "down relay tried on the first sweep" tries 1)
+           (check "still unreachable" (cl-nostr.pool::pool-unreachable pool) (list url))
+           (check "backed off (delay doubled)"
+                  (cddr (assoc url (cl-nostr.pool::pool-retry pool) :test #'string=))
+                  (* 2 cl-nostr.pool::*pool-watch-interval*))
+           ;; a sweep before the backoff runs out does not try
+           (cl-nostr.pool::%pool-retry-unreachable pool)
+           (check "not retried before its time" tries 1)
+           ;; the relay comes up; its time comes
+           (setf answer t
+                 (cadr (assoc url (cl-nostr.pool::pool-retry pool) :test #'string=))
+                 (get-internal-real-time))
+           (cl-nostr.pool::%pool-retry-unreachable pool)
+           (check "retried when due" tries 2)
+           (check "joined the pool" (cl-nostr.pool:pool-relay-urls pool) (list url))
+           (check "no longer unreachable" (cl-nostr.pool::pool-unreachable pool) '()))
+      (setf (symbol-function sym) orig))))
+
 (defun run ()
   (setf *pass* 0 *fail* 0)
   (format t "~&=== cl-nostr offline gate ===~%")
@@ -634,6 +674,7 @@ and every key buffer goes back to the pool when the sessions are freed."
   (test-nip44-gossamer-keys)
   (test-udp-encrypted)
   (test-double-ratchet)
+  (test-pool-retries-unreachable)
   (format t "~%=== ~d passed, ~d failed ===~%" *pass* *fail*)
   (when (plusp *fail*) (error "cl-nostr offline gate: ~d failures" *fail*))
   t)
