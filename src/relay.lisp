@@ -397,7 +397,8 @@
         slot))))
 
 (defun %delivery-ref (slot delta subid)
-  "Count a relay subscription on SLOT in or out; at zero its thread is told to stop."
+  "Count a relay subscription on SLOT in or out (DELTA 0 only asks); at zero its thread is told
+   to stop."
   (bt:with-lock-held (*delivery-lock*)
     (when (<= (incf (svref *delivery-refs* slot) delta) 0)
       (setf (svref *delivery-refs* slot) 0)

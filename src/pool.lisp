@@ -102,11 +102,20 @@ tried again, like any relay that has not answered yet."
 (defun close-pool (pool)
   "Close every relay in the pool (ending their I/O threads) and the delivery threads of its
 subscriptions."
-  (let ((relays (bt:with-lock-held ((pool-lock pool))
-                  (prog1 (pool-members pool)
-                    (setf (pool-members pool) '() (pool-subs pool) '())))))
-    (mapc #'r:close-relay relays))
+  (let (relays specs)
+    (bt:with-lock-held ((pool-lock pool))
+      (setf relays (pool-members pool) specs (pool-subs pool)
+            (pool-members pool) '() (pool-subs pool) '()))
+    (mapc #'r:close-relay relays)
+    (%stop-deliveries specs))
   pool)
+
+(defun %stop-deliveries (specs)
+  "Stop the delivery thread of each :THREAD subscription in SPECS that no relay still feeds
+   (one made while the pool had no relay never had a feed to lose)."
+  (dolist (spec specs)
+    (when (getf spec :slot)
+      (r::%delivery-ref (getf spec :slot) 0 (getf spec :subid)))))
 
 (defun pool-publish (pool event &key on-ok)
   "Publish EVENT to every connected relay and return its id immediately.  ON-OK, if
@@ -258,12 +267,14 @@ relay's URL only.  DELIVER :PUMP runs them on the thread that pumps
 relay, and stop its delivery thread."
   (let* ((subs (if (listp subscriptions) subscriptions (list subscriptions)))
          (ids (remove-duplicates (mapcar #'r:subscription-id subs) :test #'string=)))
-    (bt:with-lock-held ((pool-lock pool))
-      (setf (pool-subs pool)
-            (remove-if (lambda (spec) (member (getf spec :subid) ids :test #'string=))
-                       (pool-subs pool))))
-    (dolist (relay (%members pool))
-      (dolist (id ids) (r:unsubscribe relay id)))
+    (let ((gone (bt:with-lock-held ((pool-lock pool))
+                  (let ((g (remove-if-not (lambda (spec) (member (getf spec :subid) ids :test #'string=))
+                                          (pool-subs pool))))
+                    (setf (pool-subs pool) (set-difference (pool-subs pool) g))
+                    g))))
+      (dolist (relay (%members pool))
+        (dolist (id ids) (r:unsubscribe relay id)))
+      (%stop-deliveries gone))
     ids))
 
 (defun fetch-events (pool filters &key (timeout 5) limit)

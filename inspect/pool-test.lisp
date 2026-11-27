@@ -168,6 +168,25 @@
                     (mapcar #'pool:ack-status (pool:pool-publish-sync p (ev:build-event kp 1 "both") :timeout 5))
                     '(:accepted :accepted)))
 
+           (format t "~&-- pool-unsubscribe --~%")
+           (let* ((before (loop for i below r::+delivery-slots+
+                                count (let ((th (svref r::*delivery-threads* i)))
+                                        (and th (sb-thread:thread-alive-p th)))))
+                  (subs (pool:pool-subscribe p (flt:make-filter :kinds '(5)))))
+             (check "a subscription per relay" (length subs) 2)
+             (check-true "both relays hold three subscriptions"
+                         (wait-for (lambda () (and (eql (stat relay1 :subs) 3) (eql (stat relay2 :subs) 3)))
+                                   :pump nil :timeout 5))
+             (pool:pool-unsubscribe p subs)
+             (check-true "and two again after POOL-UNSUBSCRIBE"
+                         (wait-for (lambda () (and (eql (stat relay1 :subs) 2) (eql (stat relay2 :subs) 2)))
+                                   :pump nil :timeout 5))
+             (check-true "its delivery thread ended"
+                         (wait-for (lambda () (= before (loop for i below r::+delivery-slots+
+                                                              count (let ((th (svref r::*delivery-threads* i)))
+                                                                      (and th (sb-thread:thread-alive-p th))))))
+                                   :pump nil :timeout 5)))
+
            (format t "~&-- NOTICE, a refused connect --~%")
            (let* ((notes '())
                   (rl (r:connect-relay url1 :on-notice (lambda (m) (push m notes)))))
