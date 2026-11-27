@@ -117,6 +117,12 @@ subscriptions."
     (when (getf spec :slot)
       (r::%delivery-ref (getf spec :slot) 0 (getf spec :subid)))))
 
+(defun pool-pump (pool &optional (timeout 0))
+  "Run the callbacks for what POOL's relays have delivered (OKs, NOTICEs, :PUMP subscriptions),
+for up to TIMEOUT seconds, on THIS thread -- which need not be the one that made the pool, where
+the Lisp allows that (SBCL).  PUMP serves only the calling thread's own relays."
+  (r:pump-relays (%members pool) timeout))
+
 (defun pool-publish (pool event &key on-ok)
   "Publish EVENT to every connected relay and return its id immediately.  ON-OK, if
 given, is called as (relay accepted-p message) once per relay reply, on the thread that

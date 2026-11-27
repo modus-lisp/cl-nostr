@@ -164,7 +164,13 @@
              (let ((heard nil))
                (pool:pool-publish p (ev:build-event kp 1 "fire") :on-ok (lambda (relay acc msg) (declare (ignore msg))
                                                                           (setf heard (list (r:relay-url relay) acc))))
-               (check "pool-publish ON-OK, when pumped" (wait-for (lambda () heard)) (list url1 t)))
+               (check "pool-publish ON-OK, when pumped" (wait-for (lambda () heard)) (list url1 t))
+               (setf heard nil)
+               (pool:pool-publish p (ev:build-event kp 2 "fire2") :on-ok (lambda (relay acc msg) (declare (ignore msg))
+                                                                           (setf heard (list (r:relay-url relay) acc))))
+               (check "pool-publish ON-OK, by POOL-PUMP"
+                      (loop repeat 500 until heard do (pool:pool-pump p 0.02) finally (return heard))
+                      (list url1 t)))
              (check "fetch-events"
                     (mapcar #'ev:event-content
                             (pool:fetch-events p (flt:make-filter :ids (list (ev:event-id e1))) :timeout 5))

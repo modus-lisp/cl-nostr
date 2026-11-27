@@ -557,6 +557,12 @@ for :PUMP subscriptions of its own."
                   (bobbin:channel-receive inbox :timeout (/ left internal-time-units-per-second))
                 (when ok (incf n) (%handle-inbox hub m)))))))))
 
+(defun pump-relays (relays &optional (timeout 0))
+  "PUMP for RELAYS: run the callbacks for what they have delivered, whoever's they are, for up
+   to TIMEOUT seconds.  For a thread that services relays another thread made (on SBCL; on modus
+   a thread can only touch its own).  cl-nostr's own waits use it."
+  (wait-for-relays relays timeout))
+
 (defun wait-for-relays (relays seconds)
   "Wait SECONDS, pumping the hubs RELAYS belong to (each relay's owner's: the caller's own,
    except on a Lisp where one thread may use another's pool)."
