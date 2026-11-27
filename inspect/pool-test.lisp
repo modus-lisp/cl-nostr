@@ -146,6 +146,9 @@
              (check "publish-sync after the reconnect"
                     (pool:ack-status (first (pool:pool-publish-sync p (ev:build-event kp 1 "again") :timeout 5)))
                     :accepted)
+             ;; "again" reaches both subscriptions too: let it arrive before starting afresh
+             (got-until (lambda (all) (find "again" all :key #'third :test #'equal)))
+             (wait-for (lambda () (find "again" pumped :key #'first :test #'equal)))
              (drain-got) (setf pumped '())
 
              (format t "~&-- the relay that was down comes up --~%")
