@@ -65,7 +65,7 @@ lost is tried again after R:*RECONNECT-DELAY* seconds, doubling up to *POOL-WATC
   (let ((end (+ (get-internal-real-time) (round (* timeout internal-time-units-per-second)))))
     (loop until (or (notany (lambda (r) (eq (r::relay-status r) :connecting)) relays)
                     (>= (get-internal-real-time) end))
-          do (u:wait-step 0.01))))
+          do (r::wait-for-relays relays 0.01))))
 
 (defun make-pool (&optional urls &key (verify t) (timeout 10))
   "Make a pool, connecting (in parallel) to a list of relay URLS up front.  Returns once each
@@ -208,7 +208,7 @@ Returns as soon as every relay has answered, so the common case costs one round 
             for waited = (/ (- (get-internal-real-time) start) internal-time-units-per-second)
             until (null (outstanding))
             while (< waited timeout)
-            do (u:wait-step 0.02)
+            do (r::wait-for-relays relays 0.02)
                (when (and retry-after (< attempts retries)
                           (>= waited (* (1+ attempts) retry-after)))
                  (incf attempts)
@@ -308,7 +308,7 @@ LIMIT caps the returned count."
         (let ((end (+ (get-internal-real-time) (round (* timeout internal-time-units-per-second)))))
           (loop until (or (>= (bt:with-lock-held (lock) eose) n)
                           (>= (get-internal-real-time) end))
-                do (u:wait-step 0.02)))
+                do (r::wait-for-relays relays 0.02)))
         (loop for (relay . sub) in subs do (ignore-errors (r:unsubscribe relay sub)))
         (let ((sorted (sort (bt:with-lock-held (lock) (copy-list results))
                             #'> :key #'cl-nostr.event:event-created-at)))

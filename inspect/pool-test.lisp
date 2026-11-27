@@ -53,6 +53,57 @@
     (loop (setf all (append all (drain-got :timeout 0.1)))
           (when (or (funcall pred all) (> (get-internal-real-time) end)) (return all)))))
 
+;;; Worker threads: each makes and uses its pool inside WITH-RELAY-OWNER (modus needs it on any
+;;; thread but the main one) and reports plain data back on a channel the main thread made.
+(defvar *results* (bobbin:make-channel :capacity 65536 :name "pool-test results"))
+
+(defun worker-pool (url out n)
+  (handler-case
+      (r:with-relay-owner ()
+        (let* ((kp (k:generate-keypair))
+               (p (pool:make-pool (list url) :timeout 5))
+               (heard '()) (oks 0))
+          (pool:pool-subscribe p (flt:make-filter :kinds '(1) :authors (list (k:public-hex kp)))
+                               :deliver :pump
+                               :on-event (lambda (e r) (declare (ignore r)) (push (ev:event-content e) heard)))
+          (let* ((connected (r:relay-connected-p (first (pool:pool-relays p))))
+                 (e (ev:build-event kp 1 (format nil "w~d" n)))
+                 (acks (mapcar #'pool:ack-status (pool:pool-publish-sync p e :timeout 10))))
+            (pool:pool-publish p (ev:build-event kp 1 "w-fire")
+                               :on-ok (lambda (r a m) (declare (ignore r m)) (when a (incf oks))))
+            (wait-for (lambda () (and (member (ev:event-content e) heard :test #'string=) (plusp oks))))
+            (let ((fetched (mapcar #'ev:event-content
+                                   (pool:fetch-events p (flt:make-filter :ids (list (ev:event-id e))) :timeout 5)))
+                  (members (pool::%members p)))
+              (pool:close-pool p)
+              (bobbin:channel-send out (list :worker n :connected connected
+                                             :event (find (ev:event-content e) heard :test #'string=)
+                                             :acks acks :on-ok oks :fetched fetched
+                                             :closed (mapcar #'r:relay-status members)))))))
+    (serious-condition (c) (bobbin:channel-send out (list :worker n :error (princ-to-string c))))))
+
+(defun owner-burst (url out n count)
+  "An owner thread publishing COUNT events, each with PUBLISH-SYNC and a fire-and-forget ON-OK,
+   while another owner does the same: every OK must come back to the thread whose event it is."
+  (handler-case
+      (r:with-relay-owner ()
+        (let* ((kp (k:generate-keypair))
+               (p (pool:make-pool (list url) :timeout 5))
+               (mine (make-hash-table :test 'equal))
+               (accepted 0) (oks 0) (foreign 0))
+          (dotimes (i count)
+            (let ((e (ev:build-event kp 1 (format nil "o~d-~d" n i)))
+                  (f (ev:build-event kp 1 (format nil "of~d-~d" n i))))
+              (setf (gethash (ev:event-id f) mine) t)
+              (pool:pool-publish p f :on-ok (lambda (r a m) (declare (ignore r a m))
+                                              (if (gethash (ev:event-id f) mine) (incf oks) (incf foreign))))
+              (when (eq (pool:ack-status (first (pool:pool-publish-sync p e :timeout 10))) :accepted)
+                (incf accepted))))
+          (wait-for (lambda () (>= oks count)) :timeout 10)
+          (pool:close-pool p)
+          (bobbin:channel-send out (list :owner n :accepted accepted :on-ok oks :foreign foreign))))
+    (serious-condition (c) (bobbin:channel-send out (list :owner n :error (princ-to-string c))))))
+
 (defun url-of (fake) (format nil "ws://127.0.0.1:~d" (fr::fake-port fake)))
 
 (defun stat (fake key) (getf (fr:fake-relay-stats fake) key))
@@ -223,7 +274,29 @@
              (check-true "the relays see no connection left"
                          (wait-for (lambda () (and (eql (stat relay1 :live) 0) (eql (stat relay2 :live) 0)))
                                    :pump nil :timeout 5))
-             (check "nothing left in the open-relay list" r::*open-relays* '())))
+             (check "nothing left open in this thread's hub" (r::hub-open (r::%current-hub)) '()))
+
+           (format t "~&-- a pool made and used on a worker thread --~%")
+           (let ((th (sb-thread:make-thread #'worker-pool :name "pool-test worker"
+                                                          :arguments (list url1 *results* 0))))
+             (multiple-value-bind (m ok) (bobbin:channel-receive *results* :timeout 60)
+               (ignore-errors (sb-thread:join-thread th :default nil))
+               (check "the worker's pool" (and ok m)
+                      (list :worker 0 :connected t :event "w0" :acks '(:accepted)
+                            :on-ok 1 :fetched '("w0") :closed '(:closed)))))
+
+           (format t "~&-- two owners pumping at once --~%")
+           (let ((ths (loop for i from 1 to 2
+                            collect (sb-thread:make-thread #'owner-burst :name "pool-test owner"
+                                                                         :arguments (list url1 *results* i 15))))
+                 (got '()))
+             (loop repeat 2
+                   do (multiple-value-bind (m ok) (bobbin:channel-receive *results* :timeout 90)
+                        (when ok (push m got))))
+             (dolist (th ths) (ignore-errors (sb-thread:join-thread th :default nil)))
+             (check "each owner got every one of its own replies, and none of the other's"
+                    (sort (copy-list got) #'< :key #'second)
+                    (loop for i from 1 to 2 collect (list :owner i :accepted 15 :on-ok 15 :foreign 0)))))
       (when p (ignore-errors (pool:close-pool p)))
       (fr:stop-fake-relay relay1)
       (when relay2 (fr:stop-fake-relay relay2)))

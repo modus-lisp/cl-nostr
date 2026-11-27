@@ -65,6 +65,8 @@
   (id 0)                                     ; key in *RELAYS-BY-ID*: how the inbox names it
   (cmd nil)                                  ; channel: owner -> I/O thread
   (state (make-array 4 :initial-element 0))  ; written by the I/O thread: fixnums only
+                                             ; (%START-LINK makes it in shared memory)
+  (hub nil)                                  ; the owner's HUB: its inbox and relay table
   (subs (make-hash-table :test 'equal))      ; subid -> subscription
   (pending-ok (make-hash-table :test 'equal)) ; event-id -> (lambda (accepted msg))
   (notice-handler nil)
@@ -98,10 +100,17 @@
 (defparameter *inbox-bytes* (* 8 1024 1024))
 (defparameter *command-bytes* (* 1024 1024))
 (defparameter *delivery-bytes* (* 2 1024 1024))
+(defparameter *worker-inbox-bytes* (* 512 1024)
+  "Inbox capacity for a hub made on a thread other than the main one.  On modus such a channel
+   is made in the shared arena, which is small and never reclaimed (and a byte ring there
+   reserves 8 bytes per byte), so a worker's channels are kept smaller.")
+(defparameter *worker-command-bytes* (* 256 1024)
+  "Command channel capacity for a relay made on a thread other than the main one: it bounds
+   the largest event such a relay can publish.")
+
+(defun %bytes (main worker) (if (sb-thread:main-thread-p) main worker))
 (defconstant +delivery-slots+ 32)
 
-(defvar *inbox* (bobbin:make-channel :capacity *inbox-bytes* :name "cl-nostr inbox")
-  "I/O threads -> whoever pumps: (relay-id kind . data).")
 
 (defvar *delivery* (make-array +delivery-slots+ :initial-element nil)
   "Delivery slot -> its channel (made on first use, reused for ever: a modus channel is never
@@ -111,12 +120,75 @@
   "How many relay subscriptions still deliver to the slot.")
 (defvar *delivery-lock* (bt:make-lock "cl-nostr delivery"))
 
+(defun %shared-vector (n)
+  "A vector of N zeros that a thread this one starts can write and this one read: in shared
+   memory on modus (where an object a thread makes is copied when handed to another, so the
+   writes would land in the copy), a plain vector elsewhere."
+  (let ((f (and (find-package "MODUS") (find-symbol "MAKE-SHARED-ARRAY" "MODUS"))))
+    (if (and f (fboundp f))
+        (funcall f n :initial-element 0)
+        (make-array n :initial-element 0))))
+
+;;; ---- owners -----------------------------------------------------------------------------
+;;; A relay belongs to the thread that made it, its OWNER, and lives in that thread's HUB: the
+;;; owner's inbox (what its relays' I/O threads send back) and its table of open relays.  PUMP
+;;; serves the calling thread's hub only, so two threads that pump never take each other's
+;;; replies, and a wait inside cl-nostr pumps the hub of the relays it waits for.
+;;;
+;;; The loading thread's hub is made here.  Another thread gets one on first use, registered in
+;;; *THREAD-HUBS* -- which modus refuses (a thread may not store its objects where others can
+;;; see them), so there a thread that is not the main one uses relays inside WITH-RELAY-OWNER,
+;;; which keeps the hub in a binding of its own.
+
+(defstruct (hub (:constructor %make-hub (thread)))
+  thread
+  (inbox nil)                       ; channel: this owner's relays' I/O threads -> its PUMP
+  (relays (make-hash-table))        ; relay id -> relay
+  (open '())                        ; relays made here and not closed
+  (spare '())                       ; command channels of closed relays, for reuse
+  (next 0)
+  (lock (bt:make-lock "cl-nostr hub")))
+
+(defun %new-hub ()
+  (let ((h (%make-hub sb-thread:*current-thread*)))
+    (setf (hub-inbox h) (bobbin:make-channel :capacity (%bytes *inbox-bytes* *worker-inbox-bytes*)
+                                  :name "cl-nostr inbox"))
+    h))
+
+(defvar *hub* (%new-hub) "This thread's hub: the loading thread's, or WITH-RELAY-OWNER's.")
+(defvar *thread-hubs* (make-hash-table :test 'eq) "thread -> hub, for threads with no binding.")
+(defvar *thread-hubs-lock* (bt:make-lock "cl-nostr thread hubs"))
+
+(defun %current-hub (&optional (create t))
+  "The calling thread's hub; with CREATE, made (and registered) when it has none."
+  (let ((h *hub*) (me sb-thread:*current-thread*))
+    (cond ((eq (hub-thread h) me) h)
+          ((bt:with-lock-held (*thread-hubs-lock*) (gethash me *thread-hubs*)))
+          ((not create) nil)
+          (t (let ((new (%make-hub me)))
+               (handler-case
+                   (bt:with-lock-held (*thread-hubs-lock*) (setf (gethash me *thread-hubs*) new))
+                 (error ()
+                   (error "cl-nostr: this thread cannot keep relays where PUMP finds them (on ~
+                           modus a thread may not store its objects where another can see ~
+                           them).  Make and use them inside (CL-NOSTR.RELAY:WITH-RELAY-OWNER () ...).")))
+               (setf (hub-inbox new) (bobbin:make-channel :capacity (%bytes *inbox-bytes* *worker-inbox-bytes*)
+                                  :name "cl-nostr inbox"))
+               new)))))
+
+(defun %hub-relays (hub)
+  (bt:with-lock-held ((hub-lock hub)) (copy-list (hub-open hub))))
+
+(defmacro with-relay-owner ((&key) &body body)
+  "Run BODY with a hub of its own: the relays and pools it makes belong to this thread, PUMP
+   here serves them, and they are closed when BODY is left.  Needed on modus by any thread but
+   the main one; harmless (and the same) elsewhere."
+  `(let ((*hub* (%new-hub)))
+     (unwind-protect (progn ,@body)
+       (mapc #'close-relay (%hub-relays *hub*)))))
+
 (defvar *open-relays* '()
-  "Relays this process has connected and not closed.")
-(defvar *relays-by-id* (make-hash-table))
-(defvar *open-relays-lock* (bt:make-lock "cl-nostr open relays"))
-(defvar *next-relay-id* 0)
-(defvar *spare-commands* '() "Command channels of closed relays, for reuse.")
+  "Unused: each owner's open relays are in its hub (kept so old code that reads it loads).")
 (defvar *pump-hooks* '()
   "Functions of no arguments PUMP calls once per call.")
 
@@ -378,6 +450,13 @@
 
 (defun %delivery-start (subid on-event on-eose)
   "A delivery slot running a thread for SUBID's callbacks; the slot number."
+  (handler-case (%delivery-start-1 subid on-event on-eose)
+    (error (e)
+      (error "cl-nostr: no delivery thread for the subscription (~a).  On modus only the main ~
+              thread can start one with callbacks it made; subscribe with :DELIVER :PUMP and ~
+              PUMP on this thread instead." e))))
+
+(defun %delivery-start-1 (subid on-event on-eose)
   (bt:with-lock-held (*delivery-lock*)
     (let ((slot (loop for i below +delivery-slots+
                       for th = (svref *delivery-threads* i)
@@ -442,34 +521,50 @@
              (bt:with-lock-held ((relay-lock relay))
                (remhash subid (relay-subs relay))))))))))
 
-(defun %handle-inbox (m)
+(defun %handle-inbox (hub m)
   (destructuring-bind (id kind &rest data) m
-    (let ((relay (bt:with-lock-held (*open-relays-lock*) (gethash id *relays-by-id*))))
+    (let ((relay (bt:with-lock-held ((hub-lock hub)) (gethash id (hub-relays hub)))))
       (when relay
         (case kind
           (:text (handler-case (%dispatch relay (first data)) (error () nil)))
           (:failed (setf (relay-error relay) (first data))))))))
 
 (defun pump (&optional (timeout 0))
-  "Run, on THIS thread, the callbacks for what the relays have delivered by pumping -- OK
-replies, NOTICEs, and subscriptions made with :DELIVER :PUMP -- for up to TIMEOUT seconds.
-Returns how many messages were handled, as soon as at least one was and no more are waiting.
-Every wait in cl-nostr pumps (U:WAIT-STEP), so an
-application's own loop needs to call this only for :PUMP subscriptions of its own."
+  "Run, on THIS thread, the callbacks for what THIS thread's relays have delivered by pumping
+-- OK replies, NOTICEs, and subscriptions made with :DELIVER :PUMP -- for up to TIMEOUT
+seconds.  Returns how many messages were handled, as soon as at least one was and no more are
+waiting.  Every wait in cl-nostr pumps, so an application's own loop needs to call this only
+for :PUMP subscriptions of its own."
+  (dolist (hook *pump-hooks*) (ignore-errors (funcall hook)))
+  (let ((hub (%current-hub nil)))
+    (if hub
+        (%pump-hub hub timeout)
+        (progn (when (plusp timeout) (sleep timeout)) 0))))
+
+(defun %pump-hub (hub timeout)
   (let ((end (+ (get-internal-real-time) (round (* timeout internal-time-units-per-second))))
+        (inbox (hub-inbox hub))
         (n 0))
-    (dolist (hook *pump-hooks*) (ignore-errors (funcall hook)))
     (loop
-      (multiple-value-bind (m ok) (bobbin:channel-try-receive *inbox*)
+      (multiple-value-bind (m ok) (bobbin:channel-try-receive inbox)
         (if ok
-            (progn (incf n) (%handle-inbox m))
+            (progn (incf n) (%handle-inbox hub m))
             (let ((left (- end (get-internal-real-time))))
               ;; return once something was handled and nothing more is waiting: a caller
               ;; waiting for one reply looks again at once rather than after TIMEOUT
               (when (or (<= left 0) (plusp n)) (return n))
               (multiple-value-bind (m ok)
-                  (bobbin:channel-receive *inbox* :timeout (/ left internal-time-units-per-second))
-                (when ok (incf n) (%handle-inbox m)))))))))
+                  (bobbin:channel-receive inbox :timeout (/ left internal-time-units-per-second))
+                (when ok (incf n) (%handle-inbox hub m)))))))))
+
+(defun wait-for-relays (relays seconds)
+  "Wait SECONDS, pumping the hubs RELAYS belong to (each relay's owner's: the caller's own,
+   except on a Lisp where one thread may use another's pool)."
+  (let ((hubs (remove-duplicates (remove nil (mapcar #'relay-hub relays)))))
+    (cond ((null hubs) (u:wait-step seconds))
+          ((null (rest hubs)) (%pump-hub (first hubs) seconds))
+          (t (dolist (h hubs) (%pump-hub h 0))
+             (sleep (min seconds 0.005))))))
 
 (setf cl-nostr.util::*pump* #'pump)
 
@@ -482,19 +577,22 @@ application's own loop needs to call this only for :PUMP subscriptions of its ow
                           (retry-first *reconnect-delay*) (retry-max 600)
                           (lost-first *reconnect-delay*) (lost-max 60))
   "A relay object for URL and its I/O thread, started (not waited for)."
-  (let* ((cmd (or (bt:with-lock-held (*open-relays-lock*) (pop *spare-commands*))
-                  (bobbin:make-channel :capacity *command-bytes* :name "cl-nostr relay")))
-         (relay (%make-relay :url url :cmd cmd :notice-handler on-notice)))
+  (let* ((hub (%current-hub))
+         (cmd (or (bt:with-lock-held ((hub-lock hub)) (pop (hub-spare hub)))
+                  (bobbin:make-channel :capacity (%bytes *command-bytes* *worker-command-bytes*)
+                                       :name "cl-nostr relay")))
+         (relay (%make-relay :url url :cmd cmd :notice-handler on-notice :hub hub
+                             :state (%shared-vector 4))))
     (bobbin:channel-drain cmd)
-    (bt:with-lock-held (*open-relays-lock*)
-      (setf (relay-id relay) (incf *next-relay-id*)
-            (gethash (relay-id relay) *relays-by-id*) relay)
-      (push relay *open-relays*))
+    (bt:with-lock-held ((hub-lock hub))
+      (setf (relay-id relay) (incf (hub-next hub))
+            (gethash (relay-id relay) (hub-relays hub)) relay)
+      (push relay (hub-open hub)))
     (when on-notice (bobbin:channel-send cmd (list :notices t)))
     (setf (relay-reader relay)
           (sb-thread:make-thread #'%link-main
                                  :name (format nil "cl-nostr relay ~a" url)
-                                 :arguments (list (relay-id relay) url verify timeout cmd *inbox*
+                                 :arguments (list (relay-id relay) url verify timeout cmd (hub-inbox hub)
                                                   (relay-state relay) *delivery* reconnect
                                                   ping-every retry-first retry-max
                                                   lost-first lost-max)))
@@ -506,7 +604,7 @@ application's own loop needs to call this only for :PUMP subscriptions of its ow
   (let ((end (+ (get-internal-real-time) (round (* timeout internal-time-units-per-second)))))
     (loop until (or (/= (svref (relay-state relay) +st-state+) +connecting+)
                     (>= (get-internal-real-time) end))
-          do (u:wait-step 0.01))
+          do (wait-for-relays (list relay) 0.01))
     (relay-connected-p relay)))
 
 (defun connect-relay (url &key on-notice (verify t) (timeout 10) reconnect)
@@ -538,9 +636,11 @@ seal.websocket is a blocking client; the relay's I/O thread is the one that bloc
   "Close the relay's WebSocket and end its I/O thread."
   (when (relay-cmd relay)
     (ignore-errors (bobbin:channel-send (relay-cmd relay) (list :close) :timeout 2)))
-  (bt:with-lock-held (*open-relays-lock*)
-    (setf *open-relays* (remove relay *open-relays*))
-    (remhash (relay-id relay) *relays-by-id*))
+  (let ((hub (relay-hub relay)))
+    (when hub
+      (bt:with-lock-held ((hub-lock hub))
+        (setf (hub-open hub) (remove relay (hub-open hub)))
+        (remhash (relay-id relay) (hub-relays hub)))))
   ;; the delivery threads of its subscriptions lose a source
   (let ((subs (bt:with-lock-held ((relay-lock relay))
                 (prog1 (loop for s being the hash-values of (relay-subs relay) collect s)
@@ -558,7 +658,9 @@ seal.websocket is a blocking client; the relay's I/O thread is the one that bloc
         (let ((cmd (relay-cmd relay)))
           (when cmd
             (bobbin:channel-drain cmd)
-            (bt:with-lock-held (*open-relays-lock*) (push cmd *spare-commands*)))))
+            (when (relay-hub relay)
+              (bt:with-lock-held ((hub-lock (relay-hub relay)))
+                (push cmd (hub-spare (relay-hub relay))))))))
       (setf (relay-reader relay) nil (relay-cmd relay) nil)))
   (unless (eql (svref (relay-state relay) +st-state+) +closed+)
     (setf (svref (relay-state relay) +st-state+) +closed+))

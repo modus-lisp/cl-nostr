@@ -69,7 +69,7 @@
                     (#:flt #:cl-nostr.filter))
   (:export
    #:relay #:connect-relay #:relay-url #:relay-connected-p #:close-relay #:relay-ping
-   #:pump #:*pump-hooks* #:relay-status #:*reconnect-delay*
+   #:pump #:*pump-hooks* #:relay-status #:*reconnect-delay* #:with-relay-owner
    #:publish #:subscribe #:unsubscribe
    #:on-event #:on-eose #:on-notice #:on-ok
    #:subscription #:subscription-id))
