@@ -614,40 +614,21 @@ and every key buffer goes back to the pool when the sessions are freed."
 ;;; MAKE-POOL remembers a url it could not connect.  The sweep used to revisit only relays that
 ;;; had connected once, so one down at start stayed out of the pool for the life of the process.
 
-(defun test-pool-retries-unreachable ()
-  (format t "~&-- pool: unreachable relays are retried --~%")
-  (let* ((pool (cl-nostr.pool::%make-pool))
-         (url "wss://relay.invalid")
-         (tries 0) (answer nil)
-         (sym 'cl-nostr.pool::%connect-with-timeout)
-         (orig (symbol-function sym)))
-    (setf (cl-nostr.pool::pool-unreachable pool) (list url))
-    (unwind-protect
-         (progn
-           (setf (symbol-function sym)
-                 (lambda (u verify on-notice timeout)
-                   (declare (ignore verify on-notice timeout))
-                   (incf tries)
-                   (and answer (cl-nostr.relay::%make-relay :url u))))
-           ;; first sweep: still down -- stays unreachable, next try backed off
-           (cl-nostr.pool::%pool-retry-unreachable pool)
-           (check "down relay tried on the first sweep" tries 1)
-           (check "still unreachable" (cl-nostr.pool::pool-unreachable pool) (list url))
-           (check "backed off (delay doubled)"
-                  (cddr (assoc url (cl-nostr.pool::pool-retry pool) :test #'string=))
-                  (* 2 cl-nostr.pool::*pool-watch-interval*))
-           ;; a sweep before the backoff runs out does not try
-           (cl-nostr.pool::%pool-retry-unreachable pool)
-           (check "not retried before its time" tries 1)
-           ;; the relay comes up; its time comes
-           (setf answer t
-                 (cadr (assoc url (cl-nostr.pool::pool-retry pool) :test #'string=))
-                 (get-internal-real-time))
-           (cl-nostr.pool::%pool-retry-unreachable pool)
-           (check "retried when due" tries 2)
-           (check "joined the pool" (cl-nostr.pool:pool-relay-urls pool) (list url))
-           (check "no longer unreachable" (cl-nostr.pool::pool-unreachable pool) '()))
-      (setf (symbol-function sym) orig))))
+;;; ---- the I/O thread routes a frame by its head, without parsing it -------------
+;;; A relay's I/O thread reads only the type and first string of each frame to decide where it
+;;; goes (the owner, or a subscription's delivery thread); escapes and odd spacing fall back to
+;;; a full parse.
+
+(defun test-frame-head ()
+  (format t "~&-- relay frames routed by their head --~%")
+  (flet ((head (s) (multiple-value-list (cl-nostr.relay::%frame-head s))))
+    (check "EVENT and its subid" (head "[\"EVENT\",\"ab12\",{\"id\":\"x\"}]") '("EVENT" "ab12"))
+    (check "spaces" (head " [ \"EOSE\" , \"s1\" ]") '("EOSE" "s1"))
+    (check "OK id" (head "[\"OK\",\"ff00\",true,\"\"]") '("OK" "ff00"))
+    (check "NOTICE alone" (head "[\"NOTICE\"]") '("NOTICE" nil))
+    (check "escaped subid, by full parse" (head "[\"EVENT\",\"a\\\"b\",{}]") '("EVENT" "a\"b"))
+    (check "not a frame" (head "{\"x\":1}") '(nil nil))
+    (check "garbage" (head "[\"EVE") '(nil nil))))
 
 ;;; ---- pool-publish names the relay in each OK -----------------------------
 ;;; DOLIST may assign one binding (modus does, and binds it to NIL for the result form), so a
@@ -662,7 +643,7 @@ and every key buffer goes back to the pool when the sessions are freed."
          (ev (cl-nostr.event:build-event kp 1 "x"))
          (heard '()))
     (setf (cl-nostr.relay::relay-connected-p a) t (cl-nostr.relay::relay-connected-p b) t
-          (cl-nostr.pool::pool-relays pool) (list a b))
+          (cl-nostr.pool::pool-members pool) (list a b))
     ;; no sockets: each send fails (ignored), but the OK callback is registered first
     (cl-nostr.pool:pool-publish pool ev :on-ok (lambda (relay acc msg) (declare (ignore msg))
                                                  (push (list (and relay (cl-nostr.relay:relay-url relay)) acc) heard)))
@@ -696,7 +677,7 @@ and every key buffer goes back to the pool when the sessions are freed."
   (test-nip44-gossamer-keys)
   (test-udp-encrypted)
   (test-double-ratchet)
-  (test-pool-retries-unreachable)
+  (test-frame-head)
   (test-pool-publish-on-ok-relay)
   (format t "~%=== ~d passed, ~d failed ===~%" *pass* *fail*)
   (when (plusp *fail*) (error "cl-nostr offline gate: ~d failures" *fail*))

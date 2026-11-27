@@ -44,11 +44,19 @@ microarchitectural guarantee. Still unaudited; treat as educational. No warranty
   so this proves the bytes left the host, not that the event was stored.
   `event->datagram` and the encrypted form refuse anything over 1472 bytes, the
   largest unfragmented frame.
-- **Relay** — `wss://` connect (TLS via cl+ssl), `REQ`/`EVENT`/`CLOSE`, and
+- **Relay** — `wss://` connect (TLS via seal), `REQ`/`EVENT`/`CLOSE`, and
   dispatch of `EVENT`/`EOSE`/`OK`/`NOTICE`/`CLOSED` to per-subscription callbacks.
+  Each relay's socket belongs to an I/O thread of its own, which moves text over
+  bobbin channels; nothing is shared between threads, so the same code runs on SBCL
+  and on modus.  Callbacks run either on the thread that pumps (`relay:pump`; every
+  cl-nostr wait pumps) or, with `:deliver :thread`, on a delivery thread of the
+  subscription's own (see `src/relay.lisp`).
 - **Pool** — connect to many relays in parallel (timeout-bounded so one slow
-  relay can't stall the rest); `pool-publish`, `pool-subscribe` (deduplicated),
-  and a blocking `fetch-events` that waits for `EOSE`/timeout. `pool-publish-sync`
+  relay can't stall the rest); relays are pinged, reconnected and re-subscribed by
+  their I/O threads, and a relay down at start keeps being tried; `pool-publish`,
+  `pool-subscribe` (deduplicated; delivered on its own thread by default, so nobody
+  has to pump), `pool-unsubscribe`, and a blocking `fetch-events` that waits for
+  `EOSE`/timeout. `pool-publish-sync`
   **waits for each relay's `OK`** and hands back a `relay-ack` per relay — the only
   evidence an event was really published (see below).
 - **Websites (nsite / NIP-5A + Blossom BUD-01/02)** — publish a static site to
@@ -125,7 +133,7 @@ src/
   bech32                NIP-19: bech32 codec + simple & TLV entities
   event                 NIP-01: canonical serialization, id, sign, verify, JSON
   filter                NIP-01 subscription filters (JSON + local matching)
-  relay                 one relay: websocket connect + message dispatch
+  relay                 one relay: its I/O thread, REQ/EVENT/CLOSE, message dispatch
   udp                   one event as one UDP datagram (publish-datagram)
   pool                  multi-relay client: publish + subscribe + fetch + per-relay acks
   nip44/nip59/…         NIP-44 encryption, NIP-59 gift wrap, Double Ratchet
@@ -134,16 +142,19 @@ src/
   nip05                 NIP-05: name@domain -> pubkey
 inspect/
   offline-test.lisp     the offline gate (NIP-19/NIP-01 spec + real-world vectors)
-  run-all.sh            run it
+  fake-relay.lisp       a NIP-01 relay on 127.0.0.1, for tests
+  pool-test.lisp        the pool against it: publish, subscribe, reconnect, close
+  run-all.sh            run both
 bin/cl-nostr.lisp       demo: stream the live global feed, verifying each note
 ```
 
 ## Dependencies
 
-Pure SBCL + Quicklisp libs (`cl-base64`, `bordeaux-threads`) plus four
+Pure SBCL + Quicklisp libs (`cl-base64`, `bordeaux-threads`) plus these
 modus-lisp siblings that aren't on Quicklisp: **`secp256k1-fast`** (Schnorr +
 ECDH), **`natrium`** (SHA-256, HMAC, HKDF, ChaCha20, secure random),
-**`seal`** (TLS, HTTP, WebSocket), **`json-simple`** (JSON) and **`cl-transport`**
+**`seal`** (TLS, HTTP, WebSocket), **`json-simple`** (JSON), **`bobbin`** (copying
+channels between threads) and **`cl-transport`**
 (its `sockets` system: UDP on sb-bsd-sockets, portable to modus). No FFI. Put them where ASDF can find them — sibling
 checkouts work with `run-all.sh`, or symlink them in:
 

@@ -48,7 +48,7 @@
                      (subseq (event:event-pubkey event) 0 8)
                      (subseq c 0 (min 100 (length c))))
              (force-output)))))
-      ;; park forever; the relay read threads do the work.
+      ;; park forever; the subscription's delivery thread prints (the relays' I/O threads read).
       (loop (sleep 60)))))
 
 (main)

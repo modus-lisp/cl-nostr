@@ -69,7 +69,7 @@
                     (#:flt #:cl-nostr.filter))
   (:export
    #:relay #:connect-relay #:relay-url #:relay-connected-p #:close-relay #:relay-ping
-   #:pump #:*pump-hooks*
+   #:pump #:*pump-hooks* #:relay-status #:*reconnect-delay*
    #:publish #:subscribe #:unsubscribe
    #:on-event #:on-eose #:on-notice #:on-ok
    #:subscription #:subscription-id))
@@ -83,7 +83,7 @@
   (:export
    #:pool #:pool-p #:make-pool #:add-relay #:remove-relay #:close-pool
    #:pool-relays #:pool-relay-urls #:pool-unreachable
-   #:pool-publish #:pool-publish-sync #:pool-subscribe
+   #:pool-publish #:pool-publish-sync #:pool-subscribe #:pool-unsubscribe
    #:fetch-events #:fetch-one
    ;; per-relay publish outcomes: a partial result is the normal result
    #:relay-ack #:ack-url #:ack-event-id #:ack-status #:ack-message

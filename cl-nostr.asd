@@ -13,7 +13,8 @@
                "cl-base64"           ; NIP-44 payload base64
                "json-simple"      ; JSON: relay messages + events
                "seal/websocket"      ; WebSocket client (wss:// relays), on seal's TLS
-               "bordeaux-threads"    ; relay read loops + pool concurrency
+               "bordeaux-threads"    ; locks
+               "bobbin"              ; copying channels: a relay's I/O thread <-> its owner
                "cl-transport/sockets") ; UDP datagrams (publish-datagram); SBCL and modus
   :serial t
   :components
@@ -26,7 +27,7 @@
      (:file "bech32")     ; NIP-19 bech32 entities (npub/nsec/note + TLV nprofile/nevent/naddr)
      (:file "event")      ; NIP-01 event: canonical serialization, id, sign, verify, JSON
      (:file "filter")     ; NIP-01 subscription filters
-     (:file "relay")      ; one relay: websocket connect, REQ/EVENT/CLOSE, message dispatch
+     (:file "relay")      ; one relay: its I/O thread, REQ/EVENT/CLOSE, message dispatch
      (:file "udp")        ; one event as one UDP datagram, sent and not answered
      (:file "pool")     ; high-level multi-relay client: publish + subscribe across relays
      (:file "nip44")      ; NIP-44 v2 payload encryption (ECDH -> HKDF -> ChaCha20 + HMAC)
@@ -40,5 +41,9 @@
 (defsystem "cl-nostr/test"
   :depends-on ("cl-nostr")
   :components ((:module "inspect"
-               :components ((:file "offline-test"))))
-  :perform (test-op (o c) (uiop:symbol-call :cl-nostr.test :run)))
+               :serial t
+               :components ((:file "offline-test")
+                            (:file "fake-relay")    ; a NIP-01 relay on 127.0.0.1, for tests
+                            (:file "pool-test"))))  ; the pool against it
+  :perform (test-op (o c) (uiop:symbol-call :cl-nostr.test :run)
+                          (uiop:symbol-call :cl-nostr.pool-test :run)))
