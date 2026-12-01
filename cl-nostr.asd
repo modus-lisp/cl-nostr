@@ -35,7 +35,8 @@
      (:file "double-ratchet") ; Nostr Double Ratchet (yakihonne "Secure DMs", kind-1060)
      (:file "blossom")    ; Blossom blob upload/download (BUD-01/02, kind-24242 auth)
      (:file "nsite")      ; nsite: publish AND resolve a static site on Nostr (NIP-5A, kind-15128)
-     (:file "nip05"))))   ; NIP-05: resolve name@domain -> pubkey (DNS-based identifiers)
+     (:file "nip05")      ; NIP-05: resolve name@domain -> pubkey (DNS-based identifiers)
+     (:file "cli"))))     ; the cl-nostr command (bin/cl-nostr): MAIN returns an exit code
   :in-order-to ((test-op (test-op "cl-nostr/test"))))
 
 (defsystem "cl-nostr/test"
@@ -44,6 +45,9 @@
                :serial t
                :components ((:file "offline-test")
                             (:file "fake-relay")    ; a NIP-01 relay on 127.0.0.1, for tests
-                            (:file "pool-test"))))  ; the pool against it
+                            (:file "pool-test")     ; the pool against it
+                            (:file "cli-test"))))   ; bin/cl-nostr's arguments, in the image
+  ;; Each RUN signals an error on a failure: test-op ignores what PERFORM returns.
   :perform (test-op (o c) (uiop:symbol-call :cl-nostr.test :run)
-                          (uiop:symbol-call :cl-nostr.pool-test :run)))
+                          (uiop:symbol-call :cl-nostr.pool-test :run)
+                          (uiop:symbol-call :cl-nostr.cli-test :run)))

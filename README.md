@@ -140,12 +140,15 @@ src/
   blossom               Blossom BUD-01/02 blobs: bounded upload/download, fan-out
   nsite                 NIP-5A websites: publish (with a report) and resolve
   nip05                 NIP-05: name@domain -> pubkey
+  cli                   the cl-nostr command: MAIN returns an exit code
 inspect/
   offline-test.lisp     the offline gate (NIP-19/NIP-01 spec + real-world vectors)
   fake-relay.lisp       a NIP-01 relay on 127.0.0.1, for tests
   pool-test.lisp        the pool against it: publish, subscribe, reconnect, close
-  run-all.sh            run both
-bin/cl-nostr.lisp       demo: stream the live global feed, verifying each note
+  cli-test.lisp         the command's arguments and usage, in the image
+bin/
+  cl-nostr              demo: stream the live global feed, verifying each note
+  test                  every test above
 ```
 
 ## Dependencies
@@ -156,7 +159,7 @@ ECDH), **`natrium`** (SHA-256, HMAC, HKDF, ChaCha20, secure random),
 **`seal`** (TLS, HTTP, WebSocket), **`json-simple`** (JSON), **`bobbin`** (copying
 channels between threads) and **`cl-transport`**
 (its `sockets` system: UDP on sb-bsd-sockets, portable to modus). No FFI. Put them where ASDF can find them — sibling
-checkouts work with `run-all.sh`, or symlink them in:
+checkouts beside this one are found by `bin/test` and `bin/cl-nostr`, or symlink them in:
 
 ```sh
 ln -s /path/to/secp256k1-fast ~/quicklisp/local-projects/secp256k1-fast
@@ -190,18 +193,21 @@ ln -s /path/to/cl-nostr       ~/quicklisp/local-projects/cl-nostr
                     (cl-nostr.relay:relay-url relay) ok msg))))
 ```
 
-Run the offline gate:
+Run the tests (offline; about 10 seconds):
 
 ```sh
-inspect/run-all.sh
-# === 81 passed, 0 failed ===
+bin/test
+# cl-nostr: every test passed
 ```
 
 Stream the live global feed (generates a throwaway identity, or pass an `nsec1…`):
 
 ```sh
-sbcl --load bin/cl-nostr.lisp
+bin/cl-nostr            # bin/cl-nostr --help for the options
 ```
+
+Both are Lisp files that run on `$LISP` (default `sbcl`): `LISP=modus bin/test`.  In a
+running image, `(cl-nostr.cli:main '("--help"))` is the same command without a process.
 
 ## Validation
 
@@ -225,7 +231,7 @@ sbcl --load bin/cl-nostr.lisp
   lock, 77 of 80 concurrent signatures signalled and the 3 that returned were
   silently *invalid* — which looks exactly like a bad key to a relay.
 
-End to end, `bin/cl-nostr.lisp` connects to live relays and verifies the
+End to end, `bin/cl-nostr` connects to live relays and verifies the
 signature of every note it streams.
 
 ## License

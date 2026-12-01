@@ -310,4 +310,6 @@
            (handler-case (progn (seal.websocket:connect url1) :listening) (error () :closed))
            :closed))
   (format t "~%=== ~d passed, ~d failed ===~%" *pass* *fail*)
-  (zerop *fail*))
+  ;; An error, not NIL: test-op ignores what PERFORM returns, so a NIL here passed the suite.
+  (when (plusp *fail*) (error "cl-nostr pool gate: ~d failures" *fail*))
+  t)

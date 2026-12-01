@@ -6,6 +6,11 @@ on: [push, pull_request]
 jobs:
   gates:
     runs-on: ubuntu-latest
+    # A hang is a failure, not a 6-hour run.
+    timeout-minutes: 15
+    # The Lisp every step and every bin/ command runs on.
+    env:
+      LISP: sbcl
     steps:
       - uses: actions/checkout@v4
         with:
@@ -42,13 +47,18 @@ jobs:
           for attempt in 1 2 3; do
             rm -rf ~/quicklisp
             curl -sSLo /tmp/quicklisp.lisp https://beta.quicklisp.org/quicklisp.lisp || { sleep 5; continue; }
-            sbcl --non-interactive --load /tmp/quicklisp.lisp \
+            $LISP --non-interactive --load /tmp/quicklisp.lisp \
                  --eval '(quicklisp-quickstart:install :path "~/quicklisp/")' \
                  --eval '(ql-util:without-prompting (ql:add-to-init-file))' && break
             echo "quicklisp install attempt $attempt failed; retrying"
             sleep 10
           done
-          sbcl --non-interactive --eval '(ql:quickload (list :bordeaux-threads :cl-base64))'
-      - name: Gate suite
+          $LISP --non-interactive --eval '(ql:quickload (list :bordeaux-threads :cl-base64))'
+      - name: Tests
         working-directory: cl-nostr
-        run: sh inspect/run-all.sh
+        run: bin/test
+
+      # The command a person types, started the way they start it.
+      - name: Command
+        working-directory: cl-nostr
+        run: bin/cl-nostr --help
