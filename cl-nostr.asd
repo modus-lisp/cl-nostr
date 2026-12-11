@@ -1,5 +1,27 @@
 ;;;; cl-nostr.asd
 
+(defsystem "cl-nostr/core"
+  :description "cl-nostr's core: keys, BIP340-signed NIP-01 events, NIP-19 bech32 entities
+                and NIP-01 filters -- no relay, threads, sockets or TLS.  For a board that
+                reaches relays some other way (the Palm, through a bridge)."
+  :version "0.1.0"
+  :author "ynniv"
+  :license "MIT"
+  :depends-on ("secp256k1-fast"      ; BIP340 Schnorr
+               "natrium/core"        ; SHA-256 (event ids), secure random
+               "json-simple")        ; JSON: events
+  :serial t
+  :components
+  ((:module "src"
+    :serial t
+    :components
+    ((:file "packages-core") ; util, keys, bech32, event, filter
+     (:file "util")       ; hex, utf-8, sha-256, random
+     (:file "keys")       ; secret/public keys, Schnorr sign/verify (over secp256k1-fast)
+     (:file "bech32")     ; NIP-19 bech32 entities (npub/nsec/note + TLV nprofile/nevent/naddr)
+     (:file "event")      ; NIP-01 event: canonical serialization, id, sign, verify, JSON
+     (:file "filter"))))) ; NIP-01 subscription filters
+
 (defsystem "cl-nostr"
   :description "A from-scratch Nostr client in Common Lisp — NIP-01 events
                 (BIP340-signed), NIP-19 bech32 entities, and a WebSocket relay
@@ -7,9 +29,9 @@
   :version "0.1.0"
   :author "ynniv"
   :license "MIT"
-  :depends-on ("secp256k1-fast"      ; BIP340 Schnorr + secp256k1 (event sigs + NIP-44 ECDH)
+  :depends-on ("cl-nostr/core"       ; keys, events, bech32, filters
+               "natrium"             ; HMAC/ChaCha20 (NIP-44)
                "seal/http"           ; HTTP over seal's TLS  (was: dexador -> cl+ssl)
-               "natrium"             ; SHA-256 (event ids), HMAC/ChaCha20 (NIP-44), secure random
                "cl-base64"           ; NIP-44 payload base64
                "json-simple"      ; JSON: relay messages + events
                "seal/websocket"      ; WebSocket client (wss:// relays), on seal's TLS
@@ -21,12 +43,8 @@
   ((:module "src"
     :serial t
     :components
-    ((:file "packages")   ; package + nickname layout
-     (:file "util")       ; hex, utf-8, json helpers
-     (:file "keys")       ; secret/public keys, Schnorr sign/verify (over secp256k1-fast)
-     (:file "bech32")     ; NIP-19 bech32 entities (npub/nsec/note + TLV nprofile/nevent/naddr)
-     (:file "event")      ; NIP-01 event: canonical serialization, id, sign, verify, JSON
-     (:file "filter")     ; NIP-01 subscription filters
+    ((:file "packages")   ; the rest of the packages (packages-core.lisp has core's)
+     (:file "util-threads") ; deadlines and parallel calls; the curve's lock
      (:file "relay")      ; one relay: its I/O thread, REQ/EVENT/CLOSE, message dispatch
      (:file "udp")        ; one event as one UDP datagram, sent and not answered
      (:file "pool")     ; high-level multi-relay client: publish + subscribe across relays

@@ -18,8 +18,17 @@ it is NIL); PUBLIC-KEY is the 32-byte x-only pubkey."
 ;;; state across a scalar multiplication, and of 80 concurrent signatures 77
 ;;; signalled and the 3 that returned were INVALID.  secp256k1-fast now binds its own
 ;;; scratch per call, but the lock is cheap and stays: a signature costs milliseconds.
-(defvar *curve-lock* (bt:make-lock "secp256k1")
-  "Serializes every call into secp256k1-fast.")
+(defvar *curve-lock* nil
+  "Serializes every call into secp256k1-fast: a bordeaux-threads lock, which the full
+cl-nostr installs (util-threads.lisp).  NIL in cl-nostr/core alone, which runs where
+nothing else does (a single-threaded board).")
+
+(defvar *call-with-curve-lock* nil
+  "A function of a THUNK that calls it holding *CURVE-LOCK*, or NIL for no lock.")
+
+(defmacro %with-curve-lock (&body body)
+  `(let ((f *call-with-curve-lock*))
+     (if f (funcall f (lambda () ,@body)) (progn ,@body))))
 
 (defun %import-secret (secret)
   "SECRET (32 bytes, or 64 hex chars) as a fresh fixed buffer.  The edge where a
@@ -43,7 +52,7 @@ with KEYPAIR-FROM-SECRET."
               (type-of sec)))))
 
 (defun %pubkey-of-fixed (sk)
-  (bt:with-lock-held (*curve-lock*) (sch:pubkey-xonly sk)))
+  (%with-curve-lock (sch:pubkey-xonly sk)))
 
 (defun public-key-of-secret (secret)
   "The 32-byte x-only public key for SECRET (a keypair, fixed buffer, 32 bytes or hex)."
@@ -96,7 +105,7 @@ returns 64 signature bytes.  Safe to call from several threads at once."
         (m (u:->bytes32 message32))
         (aux (make-array 32 :element-type '(unsigned-byte 8))))
     (natrium:random-bytes-into aux)            ; BIP-340 auxiliary randomness
-    (bt:with-lock-held (*curve-lock*) (sch:schnorr-sign sk m aux))))
+    (%with-curve-lock (sch:schnorr-sign sk m aux))))
 
 (defun verify (public-key message32 sig64)
   "T iff SIG64 is a valid signature of MESSAGE32 under x-only PUBLIC-KEY.
@@ -105,4 +114,4 @@ All args may be hex or bytes.  Safe to call from several threads at once."
         (m (u:->bytes32 message32))
         (sig (coerce (if (stringp sig64) (u:hex->bytes sig64) sig64)
                      '(vector (unsigned-byte 8)))))
-    (bt:with-lock-held (*curve-lock*) (sch:schnorr-verify pk m sig))))
+    (%with-curve-lock (sch:schnorr-verify pk m sig))))
