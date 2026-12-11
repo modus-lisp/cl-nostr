@@ -3,7 +3,7 @@
 ;;;;
 ;;;; One package per concern, mirroring cl-consensus's `cl-consensus.*' scheme.
 ;;;; The crypto comes from the shared SECP256K1-FAST system (BIP340 Schnorr is
-;;;; exactly Nostr's event-signature scheme — see secp256k1-fast/src/schnorr.lisp).
+;;;; exactly Nostr's event-signature scheme — see natrium secp256k1/src/schnorr.lisp).
 
 (defpackage #:cl-nostr.util
   (:use #:cl)

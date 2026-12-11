@@ -14,8 +14,8 @@ Like its sibling [cl-consensus](../cl-consensus), the point of difference is tha
 **nothing here wraps a reference client** — the event model, the canonical
 serialization, NIP-19 bech32/TLV, and the relay protocol are all implemented in
 Lisp. The crypto is the shared, independently-derived
-[`secp256k1-fast`](https://github.com/modus-lisp/secp256k1-fast) — whose BIP340
-Schnorr *is* Nostr's event-signature scheme.
+[natrium](https://github.com/modus-lisp/natrium) — its `natrium/secp256k1` (once
+secp256k1-fast), whose BIP340 Schnorr *is* Nostr's event-signature scheme.
 
 ## ⚠️ Status & disclaimer
 
@@ -129,7 +129,7 @@ cl-nostr.asd            ASDF system
 src/
   packages              package + nickname layout
   util                  hex / UTF-8 / SHA-256 / randomness
-  keys                  keypair, npub/nsec, Schnorr sign/verify (over secp256k1-fast)
+  keys                  keypair, npub/nsec, Schnorr sign/verify (over natrium/secp256k1)
   bech32                NIP-19: bech32 codec + simple & TLV entities
   event                 NIP-01: canonical serialization, id, sign, verify, JSON
   filter                NIP-01 subscription filters (JSON + local matching)
@@ -154,15 +154,14 @@ bin/
 ## Dependencies
 
 Pure SBCL + Quicklisp libs (`cl-base64`, `bordeaux-threads`) plus these
-modus-lisp siblings that aren't on Quicklisp: **`secp256k1-fast`** (Schnorr +
-ECDH), **`natrium`** (SHA-256, HMAC, HKDF, ChaCha20, secure random),
+modus-lisp siblings that aren't on Quicklisp: **`natrium`** (secp256k1 Schnorr +
+ECDH, SHA-256, HMAC, HKDF, ChaCha20, secure random),
 **`seal`** (TLS, HTTP, WebSocket), **`json-simple`** (JSON), **`bobbin`** (copying
 channels between threads) and **`cl-transport`**
 (its `sockets` system: UDP on sb-bsd-sockets, portable to modus). No FFI. Put them where ASDF can find them — sibling
 checkouts beside this one are found by `bin/test` and `bin/cl-nostr`, or symlink them in:
 
 ```sh
-ln -s /path/to/secp256k1-fast ~/quicklisp/local-projects/secp256k1-fast
 ln -s /path/to/natrium        ~/quicklisp/local-projects/natrium
 ln -s /path/to/seal           ~/quicklisp/local-projects/seal
 ln -s /path/to/json-simple    ~/quicklisp/local-projects/json-simple

@@ -7,8 +7,7 @@
   :version "0.1.0"
   :author "ynniv"
   :license "MIT"
-  :depends-on ("secp256k1-fast"      ; BIP340 Schnorr
-               "natrium/core"        ; SHA-256 (event ids), secure random
+  :depends-on ("natrium/secp256k1"   ; BIP340 Schnorr (and natrium/core: SHA-256, random)
                "json-simple")        ; JSON: events
   :serial t
   :components
@@ -17,7 +16,7 @@
     :components
     ((:file "packages-core") ; util, keys, bech32, event, filter
      (:file "util")       ; hex, utf-8, sha-256, random
-     (:file "keys")       ; secret/public keys, Schnorr sign/verify (over secp256k1-fast)
+     (:file "keys")       ; secret/public keys, Schnorr sign/verify (over natrium/secp256k1)
      (:file "bech32")     ; NIP-19 bech32 entities (npub/nsec/note + TLV nprofile/nevent/naddr)
      (:file "event")      ; NIP-01 event: canonical serialization, id, sign, verify, JSON
      (:file "filter"))))) ; NIP-01 subscription filters
@@ -30,7 +29,7 @@
   :author "ynniv"
   :license "MIT"
   :depends-on ("cl-nostr/core"       ; keys, events, bech32, filters
-               "natrium"             ; HMAC/ChaCha20 (NIP-44)
+               "natrium"             ; HMAC/ChaCha20 (NIP-44); ECDH is natrium/secp256k1's
                "seal/http"           ; HTTP over seal's TLS  (was: dexador -> cl+ssl)
                "cl-base64"           ; NIP-44 payload base64
                "json-simple"      ; JSON: relay messages + events
