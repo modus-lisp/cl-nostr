@@ -1,4 +1,4 @@
-;;;; src/udp.lisp — one signed event as one UDP datagram, sent and not answered.
+;;;; src/udp.lisp — one signed event as one UDP datagram; UDP subscriptions back.
 ;;;;
 ;;;; The UDP path of the relay protocol (beacon's --udp-port; the design is
 ;;;; laantungir's "UDP nostr").  The event's own signature stands in for a handshake,
@@ -88,3 +88,99 @@ receiving side of ENCRYPTED-DATAGRAM.  Signals on any framing, key or MAC failur
   (gossamer:with-fixed-scratch ((conversation :octets 32))
     (nip44::%conversation-key-into relay-keypair (subseq datagram 0 32) conversation)
     (nip44:nip44-decrypt-octets conversation (subseq datagram 32))))
+
+;;; ---- UDP subscriptions --------------------------------------------------------------
+;;; The way back (beacon's udp-sub.lisp; its README, "UDP subscriptions").  The client
+;;; sends a signed request -- filters and a lifetime -- and the relay answers once with
+;;; a CHALLENGE sealed to the request's key.  Echoed in the next request, the challenge
+;;; proves the client is at the address the datagram came from; the relay then answers
+;;; SUBSCRIBED and sends every new matching event as one datagram sealed to the key.
+;;; The client renews at half the lifetime, which also keeps a NAT mapping open.
+;;; Everything here runs on the caller's thread, inside UDP-NEXT-EVENT: there is no
+;;; thread of its own.
+
+(defconstant +subscription-kind+ 20444 "The kind of a UDP subscription request.")
+
+(defstruct (udp-subscription (:constructor %make-udp-subscription))
+  endpoint peer keypair filters ttl relay-pubkey
+  (challenge nil)                       ; the relay's last challenge, echoed in requests
+  (next-request 0)                      ; universal time the next request is due
+  (live-p nil))                         ; the relay last answered SUBSCRIBED (ttl > 0)
+
+(defun %request (sub ttl)
+  "Send a request for SUB lasting TTL seconds (0 cancels)."
+  (let* ((tags (append (list (list "ttl" (princ-to-string ttl)))
+                       (when (udp-subscription-challenge sub)
+                         (list (list "challenge" (udp-subscription-challenge sub))))))
+         (content (format nil "[~{~a~^,~}]" (mapcar #'flt:filter->json (udp-subscription-filters sub))))
+         (e (ev:build-event (udp-subscription-keypair sub) +subscription-kind+ content :tags tags))
+         (relay (udp-subscription-relay-pubkey sub)))
+    (cl-transport.sockets:udp-peer-write (udp-subscription-peer sub)
+                                         (if relay (encrypted-datagram e relay) (event->datagram e)))))
+
+(defun udp-subscribe (host port keypair filters &key relay-pubkey (ttl 300))
+  "Ask the relay at HOST:PORT for every new event matching FILTERS (a list of
+cl-nostr filters), sealed to KEYPAIR, for TTL seconds at a time.  With RELAY-PUBKEY
+(hex) the request itself is sealed to the relay too.  Returns a UDP-SUBSCRIPTION:
+call UDP-NEXT-EVENT to answer the relay's challenge, renew, and take events."
+  (let* ((ep (cl-transport.sockets:udp-open :host "0.0.0.0"))
+         (sub (%make-udp-subscription
+               :endpoint ep :peer (cl-transport.sockets:udp-peer-handle ep host port)
+               :keypair keypair :filters filters :ttl ttl :relay-pubkey relay-pubkey)))
+    (%request sub ttl)
+    (setf (udp-subscription-next-request sub) (+ (get-universal-time) 2))
+    sub))
+
+(defun udp-subscription-local-port (sub)
+  (cl-transport.sockets:udp-local-port (udp-subscription-endpoint sub)))
+
+(defun %relay-message (sub datagram)
+  "The relay's message in DATAGRAM opened with SUB's key, as a parsed JSON array, or NIL."
+  (ignore-errors
+   (let ((v (json-simple:parse (u:utf8->string (open-datagram (udp-subscription-keypair sub) datagram)))))
+     (and (vectorp v) (plusp (length v)) v))))
+
+(defun udp-next-event (sub &key (timeout 5) (verify t))
+  "The next event the relay delivers to SUB, or NIL when none arrives in TIMEOUT
+seconds.  Meanwhile it answers challenges and renews.  With VERIFY (the default) an
+event whose id or signature does not check out is dropped: a sealed datagram proves
+only that its sender knew SUB's public key."
+  (let ((deadline (+ (get-internal-real-time) (* timeout internal-time-units-per-second))))
+    (loop
+      (let ((now (get-universal-time)) (ttl (udp-subscription-ttl sub)))
+        (when (>= now (udp-subscription-next-request sub))
+          (%request sub ttl)
+          ;; not yet live: ask again soon (a datagram may have been lost); live: at half the TTL
+          (setf (udp-subscription-next-request sub)
+                (+ now (if (udp-subscription-live-p sub) (max 1 (floor ttl 2)) 2))))
+        (let ((until (min deadline
+                          (+ (get-internal-real-time)
+                             (* (max 0 (- (udp-subscription-next-request sub) now)) internal-time-units-per-second)))))
+          (multiple-value-bind (datagram status)
+              (cl-transport.sockets:udp-peer-read (udp-subscription-peer sub) until)
+            (when (eq status :eof) (return nil))
+            (when (eq status :ok)
+              (let ((m (%relay-message sub datagram)))
+                (when (and m (= (length m) 2))
+                  (let ((what (aref m 0)))
+                    (cond
+                      ((and (equal what "CHALLENGE") (stringp (aref m 1)))
+                       (unless (equal (aref m 1) (udp-subscription-challenge sub))
+                         (setf (udp-subscription-challenge sub) (aref m 1))
+                         (%request sub ttl)))
+                      ((and (equal what "SUBSCRIBED") (integerp (aref m 1)))
+                       (setf (udp-subscription-live-p sub) (plusp (aref m 1)))
+                       (when (plusp (aref m 1))
+                         (setf (udp-subscription-next-request sub)
+                               (+ (get-universal-time) (max 1 (floor (aref m 1) 2))))))
+                      ((equal what "EVENT")
+                       (let ((e (ignore-errors (ev:json->event (aref m 1)))))
+                         (when (and e (or (not verify) (ev:valid-event-p e)))
+                           (return e)))))))))))
+        (when (>= (get-internal-real-time) deadline) (return nil))))))
+
+(defun udp-unsubscribe (sub)
+  "Cancel SUB at the relay (one datagram, not answered unless the relay had it) and close
+its socket."
+  (ignore-errors (%request sub 0))
+  (cl-transport.sockets:udp-close (udp-subscription-endpoint sub)))

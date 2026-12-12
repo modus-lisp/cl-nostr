@@ -76,7 +76,7 @@
     ((:file "packages")   ; the rest of the packages (packages-core.lisp has core's)
      (:file "util-threads") ; deadlines and parallel calls; the curve's lock
      (:file "relay")      ; one relay: its I/O thread, REQ/EVENT/CLOSE, message dispatch
-     (:file "udp")        ; one event as one UDP datagram, sent and not answered
+     (:file "udp")        ; one event as one UDP datagram; UDP subscriptions back
      (:file "pool")     ; high-level multi-relay client: publish + subscribe across relays
      (:file "nip59")      ; NIP-59 gift wrap / NIP-17 private DMs (rumor -> seal -> wrap)
      (:file "double-ratchet") ; Nostr Double Ratchet (yakihonne "Secure DMs", kind-1060)

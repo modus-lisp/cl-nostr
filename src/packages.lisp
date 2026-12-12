@@ -38,11 +38,15 @@
   (:local-nicknames (#:u #:cl-nostr.util)
                     (#:ev #:cl-nostr.event)
                     (#:k #:cl-nostr.keys)
+                    (#:flt #:cl-nostr.filter)
                     (#:nip44 #:cl-nostr.nip44))
   (:export
    #:+max-datagram+ #:datagram-too-large #:datagram-size
    #:event->datagram #:publish-datagram
-   #:encrypt-datagram #:encrypted-datagram #:publish-datagram-encrypted #:open-datagram))
+   #:encrypt-datagram #:encrypted-datagram #:publish-datagram-encrypted #:open-datagram
+   ;; UDP subscriptions: live events back, one sealed datagram each
+   #:+subscription-kind+ #:udp-subscription #:udp-subscribe #:udp-next-event
+   #:udp-subscription-live-p #:udp-unsubscribe #:udp-subscription-local-port))
 
 (defpackage #:cl-nostr.nip59
   (:use #:cl)

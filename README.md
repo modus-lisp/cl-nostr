@@ -44,6 +44,13 @@ microarchitectural guarantee. Still unaudited; treat as educational. No warranty
   so this proves the bytes left the host, not that the event was stored.
   `event->datagram` and the encrypted form refuse anything over 1472 bytes, the
   largest unfragmented frame.
+  **UDP subscriptions** bring events back the same way: `udp-subscribe` sends a
+  signed request (kind 20444: filters and a TTL), answers the relay's
+  return-routability challenge, and renews at half the TTL. `udp-next-event` then
+  returns each new matching event, which the relay seals to the request's key one
+  datagram at a time, and drops any event whose signature does not verify.
+  `udp-unsubscribe` cancels. Everything runs on the caller's thread; see beacon's
+  README, "UDP subscriptions".
 - **Relay** — `wss://` connect (TLS via seal), `REQ`/`EVENT`/`CLOSE`, and
   dispatch of `EVENT`/`EOSE`/`OK`/`NOTICE`/`CLOSED` to per-subscription callbacks.
   Each relay's socket belongs to an I/O thread of its own, which moves text over
@@ -134,7 +141,7 @@ src/
   event                 NIP-01: canonical serialization, id, sign, verify, JSON
   filter                NIP-01 subscription filters (JSON + local matching)
   relay                 one relay: its I/O thread, REQ/EVENT/CLOSE, message dispatch
-  udp                   one event as one UDP datagram (publish-datagram)
+  udp                   one event as one UDP datagram (publish-datagram); UDP subscriptions
   pool                  multi-relay client: publish + subscribe + fetch + per-relay acks
   nip44/nip59/…         NIP-44 encryption, NIP-59 gift wrap, Double Ratchet
   blossom               Blossom BUD-01/02 blobs: bounded upload/download, fan-out
