@@ -5,7 +5,7 @@
 ;;;; on, and the one the UDP datagrams carry in raw form.  Validated against the canonical nostr-protocol/nips
 ;;;; nip44.vectors.json.  ECDH is SECP256K1-FAST's constant-time ECDH-X over
 ;;;; lift_x(peer); the HMAC / HKDF / ChaCha20 primitives are natrium's, base64 is
-;;;; cl-base64.
+;;;; this file's (BASE64-ENCODE / BASE64-DECODE: RFC 4648, padded, strict).
 ;;;;
 ;;;; ECDH shape:
 ;;;;   shared secret = x-coordinate of  privkey * lift_x(peer-x-only-pubkey)
@@ -21,6 +21,49 @@
                               '(simple-array (unsigned-byte 8) (*))))
 (defun %u8v (v) (coerce v '(simple-array (unsigned-byte 8) (*))))
 (defun u8 (n) (make-array n :element-type '(unsigned-byte 8)))
+
+;;; ---- base64 (RFC 4648 section 4, padded) ----------------------------------
+;;; Strict on input: only the alphabet, a length that is a multiple of 4, padding only at the end
+;;; and with zero bits under it -- a payload that is not exactly what an encoder makes is refused.
+
+(defparameter +b64+ "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+
+(defun base64-encode (octets)
+  "OCTETS as a padded base64 string."
+  (let* ((n (length octets)) (out (make-string (* 4 (ceiling n 3)) :initial-element #\=)) (o 0))
+    (loop for i from 0 below n by 3
+          do (let* ((k (min 3 (- n i)))
+                    (w (logior (ash (aref octets i) 16)
+                               (if (> k 1) (ash (aref octets (+ i 1)) 8) 0)
+                               (if (> k 2) (aref octets (+ i 2)) 0))))
+               (dotimes (j (1+ k))
+                 (setf (char out (+ o j)) (char +b64+ (ldb (byte 6 (- 18 (* 6 j))) w))))
+               (incf o 4)))
+    out))
+
+(defun %b64-value (c)
+  (let ((v (position c +b64+))) (or v (error "nip44: invalid base64"))))
+
+(defun base64-decode (string)
+  "The octets of a padded base64 STRING; an error for anything an encoder would not make."
+  (let ((n (length string)))
+    (unless (zerop (mod n 4)) (error "nip44: invalid base64"))
+    (let* ((pad (cond ((zerop n) 0)
+                      ((char= (char string (- n 1)) #\=) (if (char= (char string (- n 2)) #\=) 2 1))
+                      (t 0)))
+           (out (u8 (- (* 3 (floor n 4)) pad))) (o 0))
+      (loop for i from 0 below n by 4
+            do (let ((last (= i (- n 4))) (w 0))
+                 (dotimes (j 4)
+                   (let ((c (char string (+ i j))))
+                     (setq w (logior (ash w 6)
+                                     (if (and last (>= j (- 4 pad))) 0 (%b64-value c))))))
+                 (when (and last (plusp pad) (/= 0 (ldb (byte (* 8 pad) 0) w)))
+                   (error "nip44: invalid base64"))
+                 (dotimes (j (if last (- 3 pad) 3))
+                   (setf (aref out o) (ldb (byte 8 (- 16 (* 8 j))) w))
+                   (incf o))))
+      out)))
 
 (defun hmac-sha256 (key msg) (na:hmac-sha256 (%u8v key) (%u8v msg)))
 
@@ -91,7 +134,7 @@ ciphertext, MAC -- which is what a UDP datagram carries after the ephemeral key.
 
 (defun nip44-encrypt-with-nonce (plaintext-bytes ck nonce32)
   "The same payload as NIP44-ENCRYPT-OCTETS-WITH-NONCE, base64 encoded."
-  (b64:usb8-array-to-base64-string (nip44-encrypt-octets-with-nonce plaintext-bytes ck nonce32)))
+  (base64-encode (nip44-encrypt-octets-with-nonce plaintext-bytes ck nonce32)))
 
 (defun nip44-encrypt (sec pubkey-hex plaintext)
   "Encrypt a UTF-8 string from SEC (keypair or fixed secret) to PUBKEY-HEX (x-only).
@@ -126,7 +169,7 @@ the MAC is checked before anything is decrypted."
   (when (or (zerop (length payload)) (char= (char payload 0) #\#))
     (error "nip44: unknown version"))
   (unless (<= 132 (length payload) 87472) (error "nip44: invalid payload size"))
-  (u:utf8->string (nip44-decrypt-octets ck (b64:base64-string-to-usb8-array payload))))
+  (u:utf8->string (nip44-decrypt-octets ck (base64-decode payload))))
 
 (defun nip44-decrypt (sec pubkey-hex payload)
   "Decrypt a base64 NIP-44 payload from PUBKEY-HEX to SEC (keypair or fixed secret)."

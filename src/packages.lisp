@@ -29,22 +29,9 @@
    #:ack-accepted-p #:ack-replied-p #:acks-accepted))
 
 ;;; ---- encrypted messaging ------------------------------------------------
-;;; NIP-44 v2 payload encryption, NIP-59 gift wrap (NIP-17 private DMs), and
-;;; the Nostr Double Ratchet (yakihonne "Secure DMs").  All three sit on
+;;; NIP-59 gift wrap (NIP-17 private DMs) and the Nostr Double Ratchet (yakihonne
+;;; "Secure DMs"), on NIP-44 v2 (cl-nostr/nip44, src/packages-nip44.lisp) and
 ;;; SECP256K1-FAST for the ECDH/Schnorr.
-
-(defpackage #:cl-nostr.nip44
-  (:use #:cl)
-  (:local-nicknames (#:u #:cl-nostr.util)
-                    (#:secp #:secp256k1-fast)
-                    (#:sch #:secp256k1-fast.schnorr)
-                    (#:na #:natrium)
-                    (#:b64 #:cl-base64))
-  (:export
-   #:conversation-key #:nip44-encrypt #:nip44-decrypt
-   #:nip44-encrypt-with-nonce #:nip44-encrypt-ck #:nip44-decrypt-ck
-   #:nip44-encrypt-octets-with-nonce #:nip44-decrypt-octets
-   #:calc-padded-len))
 
 (defpackage #:cl-nostr.udp
   (:use #:cl)

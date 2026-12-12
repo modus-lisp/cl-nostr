@@ -21,6 +21,20 @@
      (:file "event")      ; NIP-01 event: canonical serialization, id, sign, verify, JSON
      (:file "filter"))))) ; NIP-01 subscription filters
 
+(defsystem "cl-nostr/nip44"
+  :description "NIP-44 v2 encrypted payloads (secp256k1 ECDH -> HKDF -> ChaCha20 + HMAC-SHA256,
+                base64) on cl-nostr/core and natrium/chacha20 alone."
+  :version "0.1.0"
+  :author "ynniv"
+  :license "MIT"
+  :depends-on ("cl-nostr/core" "natrium/chacha20")
+  :serial t
+  :components
+  ((:module "src"
+    :serial t
+    :components ((:file "packages-nip44")
+                 (:file "nip44")))))
+
 (defsystem "cl-nostr"
   :description "A from-scratch Nostr client in Common Lisp — NIP-01 events
                 (BIP340-signed), NIP-19 bech32 entities, and a WebSocket relay
@@ -29,9 +43,10 @@
   :author "ynniv"
   :license "MIT"
   :depends-on ("cl-nostr/core"       ; keys, events, bech32, filters
-               "natrium"             ; HMAC/ChaCha20 (NIP-44); ECDH is natrium/secp256k1's
+               "cl-nostr/nip44"      ; NIP-44 v2 payloads
+               "natrium"             ; the rest of natrium (NIP-59 and the ratchet's primitives)
                "seal/http"           ; HTTP over seal's TLS  (was: dexador -> cl+ssl)
-               "cl-base64"           ; NIP-44 payload base64
+               "cl-base64"           ; base64 for Blossom's authorization header
                "json-simple"      ; JSON: relay messages + events
                "seal/websocket"      ; WebSocket client (wss:// relays), on seal's TLS
                "bordeaux-threads"    ; locks
@@ -47,7 +62,6 @@
      (:file "relay")      ; one relay: its I/O thread, REQ/EVENT/CLOSE, message dispatch
      (:file "udp")        ; one event as one UDP datagram, sent and not answered
      (:file "pool")     ; high-level multi-relay client: publish + subscribe across relays
-     (:file "nip44")      ; NIP-44 v2 payload encryption (ECDH -> HKDF -> ChaCha20 + HMAC)
      (:file "nip59")      ; NIP-59 gift wrap / NIP-17 private DMs (rumor -> seal -> wrap)
      (:file "double-ratchet") ; Nostr Double Ratchet (yakihonne "Secure DMs", kind-1060)
      (:file "blossom")    ; Blossom blob upload/download (BUD-01/02, kind-24242 auth)
