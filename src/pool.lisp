@@ -117,12 +117,28 @@ one thread per call without this."
 ;;; so a long-lived subscription silently dies.  The pool watcher pings live relays
 ;;; and, for any that have gone away, reconnects and re-sends the stored subscriptions.
 
+(defun %subscribe-spec (relay spec)
+  "Send the stored subscription SPEC to RELAY, remembering its id there; the subscription."
+  (let ((sub (r:subscribe relay (getf spec :filters)
+                          :on-event (getf spec :dedup) :on-eose (getf spec :on-eose))))
+    (bt:with-lock-held ((getf spec :lock))
+      (setf (gethash (r:relay-url relay) (getf spec :ids)) (r:subscription-id sub)))
+    sub))
+
 (defun %resubscribe (pool relay)
   "Re-send every stored subscription to RELAY (after a reconnect)."
-  (dolist (spec (pool-subs pool))
-    (ignore-errors
-     (r:subscribe relay (getf spec :filters)
-                  :on-event (getf spec :dedup) :on-eose (getf spec :on-eose)))))
+  (dolist (spec (bt:with-lock-held ((pool-lock pool)) (copy-list (pool-subs pool))))
+    (ignore-errors (%subscribe-spec relay spec))))
+
+(defun %reopen-closed (pool relay)
+  "Re-send each stored subscription the connected RELAY no longer holds: one it CLOSED (a refusal
+   or an error).  Without this a live subscription the relay closed stayed dead until the socket
+   dropped, and the client heard nothing more from that relay (cl-deposits red team hostile-relay,
+   2026-12-12).  At most once per sweep, so a relay that keeps refusing costs one REQ an interval."
+  (dolist (spec (bt:with-lock-held ((pool-lock pool)) (copy-list (pool-subs pool))))
+    (let ((id (bt:with-lock-held ((getf spec :lock)) (gethash (r:relay-url relay) (getf spec :ids)))))
+      (unless (and id (r:relay-has-sub-p relay id))
+        (ignore-errors (%subscribe-spec relay spec))))))
 
 (defun %pool-sweep (pool)
   "One pass: ping connected relays; reconnect + re-subscribe disconnected ones.
@@ -133,7 +149,8 @@ relay into its cons cell in place so publish/subscribe keep seeing a live list."
     (dolist (cell cells)
       (let ((relay (car cell)))
         (if (r:relay-connected-p relay)
-            (r:relay-ping relay)                    ; keepalive (marks dead if the send fails)
+            (progn (r:relay-ping relay)             ; keepalive (marks dead if the send fails)
+                   (%reopen-closed pool relay))
             (let ((fresh (%connect-with-timeout (r:relay-url relay) (pool-verify pool) nil 10)))
               (when fresh
                 (bt:with-lock-held ((pool-lock pool)) (setf (car cell) fresh))
@@ -287,12 +304,15 @@ stored set.  Returns the list of per-relay subscriptions."
                       (when (bt:with-lock-held (seen-lock)
                               (unless (gethash id seen) (setf (gethash id seen) t)))
                         (funcall on-event event relay)))))))
-    ;; remember this subscription so the watcher can re-send it after a reconnect
-    (bt:with-lock-held ((pool-lock pool))
-      (push (list :filters filters :dedup dedup :on-eose on-eose) (pool-subs pool)))
-    (%ensure-watcher pool)
-    (loop for relay in (%relays pool)
-          collect (r:subscribe relay filters :on-event dedup :on-eose on-eose))))
+    ;; remember this subscription so the watcher can re-send it after a reconnect, or after the
+    ;; relay CLOSEs it; :IDS is its subscription id at each relay (by url)
+    (let ((spec (list :filters filters :dedup dedup :on-eose on-eose
+                      :ids (make-hash-table :test 'equal) :lock (bt:make-lock "pool sub"))))
+      (bt:with-lock-held ((pool-lock pool))
+        (push spec (pool-subs pool)))
+      (%ensure-watcher pool)
+      (loop for relay in (%relays pool)
+            collect (%subscribe-spec relay spec)))))
 
 (defun fetch-events (pool filters &key (timeout 5) limit)
   "Collect stored events matching FILTERS from all relays, blocking until every

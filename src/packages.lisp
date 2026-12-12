@@ -72,7 +72,7 @@
    #:pump #:*pump-hooks*
    #:publish #:subscribe #:unsubscribe
    #:on-event #:on-eose #:on-notice #:on-ok
-   #:subscription #:subscription-id))
+   #:subscription #:subscription-id #:relay-has-sub-p))
 
 (defpackage #:cl-nostr.pool
   (:use #:cl)
