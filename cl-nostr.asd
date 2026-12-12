@@ -35,6 +35,21 @@
     :components ((:file "packages-nip44")
                  (:file "nip44")))))
 
+(defsystem "cl-nostr/nip46"
+  :description "NIP-46 remote signing: the signer's side (a bunker that decides, on requests it is
+                handed, and answers in events it does not send itself) and the client's few calls.
+                On cl-nostr/nip44 alone: a board whose bridge does the relays (the Palm)."
+  :version "0.1.0"
+  :author "ynniv"
+  :license "MIT"
+  :depends-on ("cl-nostr/nip44")
+  :serial t
+  :components
+  ((:module "src"
+    :serial t
+    :components ((:file "packages-nip46")
+                 (:file "nip46")))))
+
 (defsystem "cl-nostr"
   :description "A from-scratch Nostr client in Common Lisp — NIP-01 events
                 (BIP340-signed), NIP-19 bech32 entities, and a WebSocket relay
@@ -44,6 +59,7 @@
   :license "MIT"
   :depends-on ("cl-nostr/core"       ; keys, events, bech32, filters
                "cl-nostr/nip44"      ; NIP-44 v2 payloads
+               "cl-nostr/nip46"      ; NIP-46 remote signing
                "natrium"             ; the rest of natrium (NIP-59 and the ratchet's primitives)
                "seal/http"           ; HTTP over seal's TLS  (was: dexador -> cl+ssl)
                "cl-base64"           ; base64 for Blossom's authorization header
@@ -75,10 +91,12 @@
   :components ((:module "inspect"
                :serial t
                :components ((:file "offline-test")
+                            (:file "nip46-test")     ; a bunker and a client, no relay
                             (:file "fake-relay")    ; a NIP-01 relay on 127.0.0.1, for tests
                             (:file "pool-test")     ; the pool against it
                             (:file "cli-test"))))   ; bin/cl-nostr's arguments, in the image
   ;; Each RUN signals an error on a failure: test-op ignores what PERFORM returns.
   :perform (test-op (o c) (uiop:symbol-call :cl-nostr.test :run)
+                          (uiop:symbol-call :cl-nostr.nip46-test :run)
                           (uiop:symbol-call :cl-nostr.pool-test :run)
                           (uiop:symbol-call :cl-nostr.cli-test :run)))
