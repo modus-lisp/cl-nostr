@@ -255,6 +255,15 @@
          (let ((fd (%fd-of s)))
            (and (integerp fd) (ignore-errors (seal:wait-readable fd 0)))))))
 
+;;; HOW LONG AN IDLE LINK SLEEPS BETWEEN LOOKS AT ITS SOCKET.  After a frame the wait starts at
+;;; 1 ms and doubles while nothing comes, up to this.  It was 10 ms, so every quiet relay looked
+;;; a hundred times a second; on a box running a gateway and a bot (six links) that polling was
+;;; most of what an idle desk allocated (the T420, 2026-12: ~2 MB/s).  A command still wakes the
+;;; link at once (it waits on the command channel); only the first frame after a lull can wait
+;;; up to this long.
+(defparameter *link-idle-max* 0.2
+  "Seconds, at most, between an idle link's looks at its socket.")
+
 (defun %link-main (id url verify timeout cmd inbox state delivery reconnect ping-every
                    retry-first retry-max lost-first lost-max)
   "A relay's I/O thread: owns the WebSocket to URL; runs commands from CMD; reports to INBOX
@@ -401,7 +410,7 @@
                         ;; wait for a command, or for input to arrive (polled)
                         (multiple-value-bind (c ok) (bobbin:channel-receive cmd :timeout idle)
                           (when ok (command c) (setf idle 0.001)))
-                        (setf idle (min 0.01 (* 2 idle))))))
+                        (setf idle (min *link-idle-max* (* 2 idle))))))
                  ((>= (now) next-try) (connect))
                  (t (multiple-value-bind (c ok)
                         (bobbin:channel-receive
