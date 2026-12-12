@@ -71,10 +71,14 @@ memory.  The caller wipes its own copy of SECRET."
 (defun generate-keypair ()
   "Generate a fresh random keypair; the secret is generated straight into fixed memory."
   (let ((sk (gossamer:acquire :octets 32)))
-    (loop
-      (natrium:random-bytes-into sk)
-      (handler-case (return (gossamer:own (%make-keypair sk (%pubkey-of-fixed sk)) sk))
-        (error () nil)))))          ; 0 or >= n: astronomically rare, draw again
+    (handler-case
+        (dotimes (try 8 (error "generate-keypair: no valid secret key in 8 draws"))
+          (natrium:random-bytes-into sk)
+          ;; a draw of 0 or >= n (astronomically rare) is refused: draw again.  Any other error
+          ;; -- no entropy, a secret on the moving heap -- would be the same every time: signalled
+          (handler-case (return (gossamer:own (%make-keypair sk (%pubkey-of-fixed sk)) sk))
+            (error (e) (when (= try 7) (error e)))))
+      (error (e) (gossamer:free sk) (error e)))))
 
 (defun make-keypair (&optional secret)
   "Generate a keypair, or rebuild one from SECRET (32 bytes / hex)."
