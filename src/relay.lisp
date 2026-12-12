@@ -261,6 +261,10 @@
 ;;; most of what an idle desk allocated (the T420, 2026-12: ~2 MB/s).  A command still wakes the
 ;;; link at once (it waits on the command channel); only the first frame after a lull can wait
 ;;; up to this long.
+(defparameter *link-stable-secs* 60
+  "A connection open this long, when lost, is retried after LOST-FIRST again; one lost sooner
+   keeps doubling its wait.")
+
 (defparameter *link-idle-max* 0.2
   "Seconds, at most, between an idle link's looks at its socket.")
 
@@ -280,6 +284,7 @@
         (cap retry-max)
         (next-try 0)
         (next-ping nil)
+        (opened-at 0)                           ; when the socket last opened
         (stalled-until 0)                       ; inbox full: do not wait on it until then
         (idle 0.001)
         (hz internal-time-units-per-second))
@@ -309,7 +314,12 @@
                (handler-case
                    (progn
                      (setf ws (seal.websocket:connect url :verify verify :timeout timeout))
-                     (setf ever t delay lost-first cap lost-max
+                     ;; The lost-connection backoff starts over at LOST-FIRST only after a
+                     ;; connection that stayed up (see LOST): a relay that accepts and then
+                     ;; drops at once would otherwise be dialed -- TLS handshake and all --
+                     ;; every LOST-FIRST seconds forever.
+                     (unless ever (setf delay lost-first))
+                     (setf ever t cap lost-max opened-at (now)
                            next-ping (and ping-every (+ (now) (* ping-every hz))))
                      (setf (svref state +st-connects+) (1+ (svref state +st-connects+)))
                      (set-state +open+)
@@ -327,6 +337,8 @@
                      delay (min cap (* 2 delay))))
              (lost ()
                (close-ws)
+               (when (>= (- (now) opened-at) (* *link-stable-secs* hz))
+                 (setf delay lost-first))
                (if reconnect
                    (progn (set-state +down+) (schedule))
                    (progn (set-state +closed+) (throw 'done nil))))
