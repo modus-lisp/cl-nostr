@@ -651,6 +651,32 @@ and every key buffer goes back to the pool when the sessions are freed."
       (cl-nostr.relay::%dispatch r (format nil "[\"OK\",\"~a\",true,\"\"]" (cl-nostr.event:event-id ev))))
     (check "each OK names its own relay"
            (sort (mapcar #'first heard) #'string<) '("wss://a.test" "wss://b.test"))))
+;;; A relay's CLOSED (a refusal such as "invalid: too many filters", or an error) ends the
+;;; subscription: a fetch waiting on its EOSE is told at once, and the pool sweep re-sends a live
+;;; subscription the relay closed (cl-deposits red team hostile-relay, 2026-12-12: before, a fetch
+;;; sat out its whole timeout and a CLOSED live subscription stayed dead until the socket dropped).
+(defun test-closed-subscription ()
+  (format t "~&CLOSED subscriptions~%")
+  (let* ((sent '()) (eosed 0)
+         (relay (cl-nostr.relay::%make-relay :url "ws://closed.test"))
+         (pool (cl-nostr.pool::%make-pool))
+         (reqs (lambda () (count-if (lambda (s) (search "[\"REQ\"" s)) sent))))
+    (setf (cl-nostr.relay::relay-connected-p relay) t (cl-nostr.pool::pool-members pool) (list relay))
+    (sb-int:encapsulate 'cl-nostr.relay::%command 'closed-test (lambda (f r m) (declare (ignore f r)) (when (eq (first m) :sub) (push (third m) sent)) t))
+    (unwind-protect
+         (let* ((subs (pool:pool-subscribe pool (list (flt:make-filter :kinds '(1))) :deliver :pump
+                                           :on-eose (lambda (r) (declare (ignore r)) (incf eosed))))
+                (id (cl-nostr.relay:subscription-id (first subs))))
+           (check "one REQ sent" (funcall reqs) 1)
+           (cl-nostr.relay::%dispatch relay (format nil "[\"CLOSED\",~s,\"invalid: too many filters\"]" id))
+           (check "CLOSED counts as the end of its stored events" eosed 1)
+           (check "CLOSED drops the subscription" (cl-nostr.relay:relay-has-sub-p relay id) nil)
+           (check "it is sent again" (list (pool:reopen-closed pool) (funcall reqs)) '(1 2))
+           (check "and not while the relay holds it" (list (pool:reopen-closed pool) (funcall reqs)) '(0 2))
+           (cl-nostr.relay::%dispatch relay "[\"CLOSED\",\"unknown-sub\",\"error\"]")
+           (check "a CLOSED for a subscription we do not hold is ignored" eosed 1))
+      (sb-int:unencapsulate 'cl-nostr.relay::%command 'closed-test))))
+
 
 (defun run ()
   (setf *pass* 0 *fail* 0)
@@ -679,6 +705,7 @@ and every key buffer goes back to the pool when the sessions are freed."
   (test-double-ratchet)
   (test-frame-head)
   (test-pool-publish-on-ok-relay)
+  (test-closed-subscription)
   (format t "~%=== ~d passed, ~d failed ===~%" *pass* *fail*)
   (when (plusp *fail*) (error "cl-nostr offline gate: ~d failures" *fail*))
   t)

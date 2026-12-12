@@ -235,6 +235,18 @@ Returns as soon as every relay has answered, so the common case costs one round 
   (destructuring-bind (&key subid filters on-event on-eose slot) spec
     (ignore-errors (r::%subscribe relay filters subid on-event on-eose slot))))
 
+(defun reopen-closed (pool)
+  "Send again each subscription a connected relay of POOL no longer holds: one it CLOSED (a refusal, a rate
+limit, an error).  A relay's I/O thread sends them again after a lost socket, and nothing did after a
+CLOSED: the client heard nothing more from that relay (cl-deposits red team hostile-relay, 2026-12-12).
+For a caller to run every so often; a relay that keeps refusing costs one REQ each time.  Returns how many."
+  (let ((specs (bt:with-lock-held ((pool-lock pool)) (copy-list (pool-subs pool)))) (n 0))
+    (dolist (relay (%members pool) n)
+      (when (r:relay-connected-p relay)
+        (dolist (spec specs)
+          (unless (r:relay-has-sub-p relay (getf spec :subid))
+            (when (%subscribe-member relay spec) (incf n))))))))
+
 (defun pool-subscribe (pool filters &key on-event on-eose (deliver :thread))
   "Subscribe across every relay, de-duplicating events by id.  ON-EVENT is called
 (event relay) once per distinct event; ON-EOSE (relay) as each relay finishes its

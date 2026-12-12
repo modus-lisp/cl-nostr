@@ -72,7 +72,7 @@
    #:pump #:*pump-hooks* #:relay-status #:*reconnect-delay* #:with-relay-owner #:pump-relays
    #:publish #:subscribe #:unsubscribe
    #:on-event #:on-eose #:on-notice #:on-ok
-   #:subscription #:subscription-id))
+   #:subscription #:subscription-id #:relay-has-sub-p))
 
 (defpackage #:cl-nostr.pool
   (:use #:cl)
@@ -83,7 +83,7 @@
   (:export
    #:pool #:pool-p #:make-pool #:add-relay #:remove-relay #:close-pool
    #:pool-relays #:pool-relay-urls #:pool-unreachable
-   #:pool-publish #:pool-publish-sync #:pool-subscribe #:pool-unsubscribe #:pool-pump
+   #:pool-publish #:pool-publish-sync #:reopen-closed #:pool-subscribe #:pool-unsubscribe #:pool-pump
    #:fetch-events #:fetch-one
    ;; per-relay publish outcomes: a partial result is the normal result
    #:relay-ack #:ack-url #:ack-event-id #:ack-status #:ack-message

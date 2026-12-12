@@ -517,9 +517,16 @@
            (when (relay-notice-handler relay)
              (funcall (relay-notice-handler relay) (and (> (length msg) 1) (aref msg 1)))))
           ((string= type "CLOSED")
-           (let ((subid (aref msg 1)))
-             (bt:with-lock-held ((relay-lock relay))
-               (remhash subid (relay-subs relay))))))))))
+           ;; The relay ended or refused the subscription ("invalid: too many filters", a rate
+           ;; limit, an error): it will send no more stored events, so a caller waiting on its
+           ;; EOSE (FETCH-EVENTS) is told now rather than sitting out its whole timeout.  A pool's
+           ;; live subscription is re-sent by the pool sweep (cl-nostr.pool %REOPEN-CLOSED).
+           (let* ((subid (aref msg 1))
+                  (sub (bt:with-lock-held ((relay-lock relay))
+                         (prog1 (gethash subid (relay-subs relay))
+                           (remhash subid (relay-subs relay))))))
+             (when (and sub (subscription-on-eose sub))
+               (funcall (subscription-on-eose sub) relay)))))))))
 
 (defun %handle-inbox (hub m)
   (destructuring-bind (id kind &rest data) m
@@ -723,6 +730,10 @@ Returns the subscription."
                  (:pump nil)
                  (:thread (%delivery-start subid on-event on-eose)))))
     (%subscribe relay filters subid on-event on-eose slot)))
+
+(defun relay-has-sub-p (relay subid)
+  "Whether RELAY still holds the subscription SUBID (it has not been CLOSED or unsubscribed)."
+  (bt:with-lock-held ((relay-lock relay)) (and (gethash subid (relay-subs relay)) t)))
 
 (defun unsubscribe (relay subscription-or-id)
   "Close a subscription (by object or subid string)."
