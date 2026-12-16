@@ -7,12 +7,14 @@
 
 (in-package #:cl-nostr.keys)
 
-(defstruct (keypair (:constructor %make-keypair (secret-key public-key)))
+(defstruct (keypair (:constructor %make-keypair (secret-key public-key &optional public-odd)))
   "A Nostr keypair.  SECRET-KEY is the 32-byte scalar in a POOLED fixed buffer (never
 moved by the collector; KEYPAIR-WIPE wipes it and returns it to the pool, after which
-it is NIL); PUBLIC-KEY is the 32-byte x-only pubkey."
+it is NIL); PUBLIC-KEY is the 32-byte x-only pubkey; PUBLIC-ODD the full point's Y
+parity (1 odd, 0 even), which with PUBLIC-KEY spares SIGN making d*G again."
   (secret-key nil :type (or null (simple-array (unsigned-byte 8) (32))))
-  (public-key nil :type (simple-array (unsigned-byte 8) (32)) :read-only t))
+  (public-key nil :type (simple-array (unsigned-byte 8) (32)) :read-only t)
+  (public-odd nil :type (or null bit) :read-only t))
 
 ;;; THE CURVE WAS NOT THREAD-SAFE when this lock went in: secp256k1-fast kept mutable
 ;;; state across a scalar multiplication, and of 80 concurrent signatures 77
@@ -65,7 +67,7 @@ with KEYPAIR-FROM-SECRET."
   "Build a keypair from a 32-byte (or 64-char hex) SECRET key, copied into fixed
 memory.  The caller wipes its own copy of SECRET."
   (let ((sk (%import-secret secret)))
-    (handler-case (gossamer:own (%make-keypair sk (%pubkey-of-fixed sk)) sk)
+    (handler-case (gossamer:own (multiple-value-call #'%make-keypair sk (%pubkey-of-fixed sk)) sk)
       (error (e) (gossamer:free sk) (error e)))))
 
 (defun generate-keypair ()
@@ -76,7 +78,7 @@ memory.  The caller wipes its own copy of SECRET."
           (natrium:random-bytes-into sk)
           ;; a draw of 0 or >= n (astronomically rare) is refused: draw again.  Any other error
           ;; -- no entropy, a secret on the moving heap -- would be the same every time: signalled
-          (handler-case (return (gossamer:own (%make-keypair sk (%pubkey-of-fixed sk)) sk))
+          (handler-case (return (gossamer:own (multiple-value-call #'%make-keypair sk (%pubkey-of-fixed sk)) sk))
             (error (e) (when (= try 7) (error e)))))
       (error (e) (gossamer:free sk) (error e)))))
 
@@ -102,14 +104,24 @@ the buffer may next hold another key, so nothing may keep using it."
   "Lowercase hex of the x-only public key (this is the event \"pubkey\")."
   (u:bytes->hex (keypair-public-key keypair)))
 
+(defun %pub33 (sec)
+  "SEC's public key compressed, when SEC is a KEYPAIR that knows its parity: what
+SCHNORR-SIGN takes to skip d*G.  NIL for a bare secret buffer."
+  (when (and (keypair-p sec) (keypair-public-odd sec))
+    (let ((b (make-array 33 :element-type '(unsigned-byte 8))))
+      (setf (aref b 0) (+ 2 (keypair-public-odd sec)))
+      (replace b (keypair-public-key sec) :start1 1)
+      b)))
+
 (defun sign (keypair message32)
   "BIP340-sign a 32-byte MESSAGE (hex or bytes) with KEYPAIR (or a fixed secret);
 returns 64 signature bytes.  Safe to call from several threads at once."
   (let ((sk (secret-key-of keypair))
         (m (u:->bytes32 message32))
-        (aux (make-array 32 :element-type '(unsigned-byte 8))))
+        (aux (make-array 32 :element-type '(unsigned-byte 8)))
+        (pub (%pub33 keypair)))
     (natrium:random-bytes-into aux)            ; BIP-340 auxiliary randomness
-    (%with-curve-lock (sch:schnorr-sign sk m aux))))
+    (%with-curve-lock (sch:schnorr-sign sk m aux pub))))
 
 (defun verify (public-key message32 sig64)
   "T iff SIG64 is a valid signature of MESSAGE32 under x-only PUBLIC-KEY.
