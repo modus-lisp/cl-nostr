@@ -97,9 +97,15 @@ client reads the response, and the action the signer took."
     ;; requests that are none
     (let ((req (n:client-request app (k:public-hex third) "ping" '())))
       (check "a request to another signer: none" (n:signer-open s req) nil))
+    ;; the signature is not what is checked (SIGNER-OPEN): the payload's MAC is, under the key
+    ;; of this signer and the client the event names -- which a third key cannot make
+    (let ((req (n:client-request app (n:signer-pubkey s) "ping" '())))
+      (setf (ev:event-content req) (nip44:nip44-encrypt third (n:signer-pubkey s) "{\"id\":\"1\",\"method\":\"ping\"}"))
+      (check "a payload made by another key, in the client's name: none" (n:signer-open s req) nil))
     (let ((req (n:client-request app (n:signer-pubkey s) "ping" '())))
       (setf (ev:event-content req) (nip44:nip44-encrypt app (n:signer-pubkey s) "{\"id\":\"1\",\"method\":\"ping\"}"))
-      (check "a changed content (the id no longer matches): none" (n:signer-open s req) nil))
+      (check "the client's own payload under a stale signature: still its request"
+             (n:request-method (n:signer-open s req)) "ping"))
     (check "another kind: none" (n:signer-open s (ev:build-event app 1 "hi" :tags (list (list "p" (n:signer-pubkey s))))) nil)
     (n:signer-forget-client s (k:public-hex app))
     (check "a forgotten client: refused again" (getf (ask s app "ping" '()) :action) :refuse))

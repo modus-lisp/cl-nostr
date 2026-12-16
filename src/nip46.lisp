@@ -76,13 +76,15 @@ EVENT the event it came in."
 
 (defun signer-open (signer event)
   "EVENT (an EVENT, or its JSON) as a REQUEST for SIGNER, or NIL when it is none: another kind,
-not addressed to this signer, a bad id or signature, a payload that does not decrypt, or not a
-request object."
+not addressed to this signer, a payload that does not decrypt, or not a request object.
+The event's id and signature are NOT checked: the NIP-44 MAC already is, under the conversation
+key of this signer and the pubkey the event names -- which only that client (or this signer)
+can make, so a payload that decrypts came from it whatever the signature says.  The check it
+would repeat is a double scalar multiplication: 4.2 s of each request on a Palm."
   (handler-case
       (let ((e (if (stringp event) (ev:json->event event) event)))
         (when (and (eql (ev:event-kind e) +kind-nip46+)
-                   (member (signer-pubkey signer) (ev:p-tags e) :test #'string-equal)
-                   (ev:valid-event-p e))
+                   (member (signer-pubkey signer) (ev:p-tags e) :test #'string-equal))
           (let* ((client (string-downcase (ev:event-pubkey e)))
                  (o (json-simple:parse (nip44:nip44-decrypt-ck (ev:event-content e) (%ck signer client))))
                  (id (gethash "id" o)) (method (gethash "method" o)))
