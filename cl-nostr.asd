@@ -21,6 +21,16 @@
      (:file "event")      ; NIP-01 event: canonical serialization, id, sign, verify, JSON
      (:file "filter"))))) ; NIP-01 subscription filters
 
+(defsystem "cl-nostr/blossom-fs"
+  :description "A Blossom server as a read-only filesystem for modus's CAB-MOUNT: listings
+                by pubkey, blobs checked against their hash.  Small on purpose: a desk
+                mounts it without the rest of cl-nostr."
+  :version "0.1.0"
+  :author "ynniv"
+  :license "MIT"
+  :depends-on ("cl-nostr/core" "seal/http")
+  :components ((:module "src" :components ((:file "blossom-fs")))))
+
 (defsystem "cl-nostr/nip44"
   :description "NIP-44 v2 encrypted payloads (secp256k1 ECDH -> HKDF -> ChaCha20 + HMAC-SHA256,
                 base64) on cl-nostr/core and natrium/chacha20 alone."
