@@ -78,13 +78,15 @@ relays were in my config\" are different claims."
     (%await-members relays timeout)
     pool))
 
-(defun add-relay (pool url &key (verify t) on-notice (timeout 10))
+(defun add-relay (pool url &key (verify t) on-notice (timeout 10) (wait t))
   "Connect to URL and add it to the pool (with every live pool subscription).  Returns the
 relay, or NIL if it did not connect within TIMEOUT seconds -- it stays in the pool and is
-tried again, like any relay that has not answered yet."
+tried again, like any relay that has not answered yet.  WAIT NIL returns the relay at once,
+still connecting: for a caller that must not stop, or that runs inside a pump."
   (let ((relay (%start-member pool url on-notice timeout verify)))
-    (%await-members (list relay) timeout)
-    (and (r:relay-connected-p relay) relay)))
+    (cond ((not wait) relay)
+          (t (%await-members (list relay) timeout)
+             (and (r:relay-connected-p relay) relay)))))
 
 (defun remove-relay (pool relay-or-url)
   "Close and drop a relay (by object or url)."
