@@ -159,6 +159,11 @@
 (defvar *thread-hubs* (make-hash-table :test 'eq) "thread -> hub, for threads with no binding.")
 (defvar *thread-hubs-lock* (bt:make-lock "cl-nostr thread hubs"))
 
+;;; For an application whose own loop calls PUMP: a symbol naming a function of no arguments, called
+;;; on a relay's I/O thread each time it has left something for PUMP, so that an idle loop looks at
+;;; once instead of when it next would.
+(defvar *after-delivery* nil)
+
 (defun %current-hub (&optional (create t))
   "The calling thread's hub; with CREATE, made (and registered) when it has none."
   (let ((h *hub*) (me sb-thread:*current-thread*))
@@ -283,9 +288,10 @@
                (let ((ok (ignore-errors
                           (bobbin:channel-send inbox (list* id kind data)
                                                :timeout (if (< (now) stalled-until) 0 1)))))
-                 (unless ok
-                   (dropped)
-                   (setf stalled-until (+ (now) (* 10 hz))))
+                 (if ok
+                     (when *after-delivery* (ignore-errors (funcall *after-delivery*)))
+                     (progn (dropped)
+                            (setf stalled-until (+ (now) (* 10 hz)))))
                  ok))
              (deliver (slot msg)
                (let ((ch (svref delivery slot)))
