@@ -69,6 +69,23 @@ microarchitectural guarantee. Still unaudited; treat as educational. No warranty
 - **Websites (nsite / NIP-5A + Blossom BUD-01/02)** — publish a static site to
   Nostr and resolve one back from nothing but an `npub` and a path.
 
+## Software released in signed events
+
+`cl-nostr/release` says what a release is and whose are taken. A release is an event of kind 30078:
+a name, a build number, the SHA-256 and size of what is released, and the Blossom servers that have
+it. `make-trust` takes the machine's owners (public keys), and `choose-release` the events relays
+gave, and answers the newest release the trust covers, or why there is none.
+
+- An owner's releases are taken, and those of the keys an owner lists in an event of kind 30000 with
+  `d` = `modus/releasers`. One step only, and a follow counts for nothing.
+- `:root` adds the key that signed what the machine was installed from.
+- `:signers 2` asks for two different keys that released the same bytes as the same build.
+- An older list never replaces a newer one, so a relay cannot bring back a key that was struck out.
+  The machine keeps the lists (`trust-lists`).
+
+It goes to no network, keeps nothing, and names no key, relay or server. vessel's desk uses it
+(`src/pc-live.lisp`), and `boot/release.lisp` in kiln signs and publishes.
+
 ## Publishing is partial, so the API reports instead of returning a boolean
 
 Two things go wrong constantly when you publish to other people's infrastructure,
