@@ -159,6 +159,11 @@
 (defvar *thread-hubs* (make-hash-table :test 'eq) "thread -> hub, for threads with no binding.")
 (defvar *thread-hubs-lock* (bt:make-lock "cl-nostr thread hubs"))
 
+;;; For an application whose own loop calls PUMP: a symbol naming a function of no arguments, called
+;;; on a relay's I/O thread each time it has left something for PUMP, so that an idle loop looks at
+;;; once instead of when it next would.
+(defvar *after-delivery* nil)
+
 (defun %current-hub (&optional (create t))
   "The calling thread's hub; with CREATE, made (and registered) when it has none."
   (let ((h *hub*) (me sb-thread:*current-thread*))
@@ -297,9 +302,10 @@
                (let ((ok (ignore-errors
                           (bobbin:channel-send inbox (list* id kind data)
                                                :timeout (if (< (now) stalled-until) 0 1)))))
-                 (unless ok
-                   (dropped)
-                   (setf stalled-until (+ (now) (* 10 hz))))
+                 (if ok
+                     (when *after-delivery* (ignore-errors (funcall *after-delivery*)))
+                     (progn (dropped)
+                            (setf stalled-until (+ (now) (* 10 hz)))))
                  ok))
              (deliver (slot msg)
                (let ((ch (svref delivery slot)))
@@ -538,9 +544,16 @@
            (when (relay-notice-handler relay)
              (funcall (relay-notice-handler relay) (and (> (length msg) 1) (aref msg 1)))))
           ((string= type "CLOSED")
-           (let ((subid (aref msg 1)))
-             (bt:with-lock-held ((relay-lock relay))
-               (remhash subid (relay-subs relay))))))))))
+           ;; The relay ended or refused the subscription ("invalid: too many filters", a rate
+           ;; limit, an error): it will send no more stored events, so a caller waiting on its
+           ;; EOSE (FETCH-EVENTS) is told now rather than sitting out its whole timeout.  A pool's
+           ;; live subscription is re-sent by the pool sweep (cl-nostr.pool %REOPEN-CLOSED).
+           (let* ((subid (aref msg 1))
+                  (sub (bt:with-lock-held ((relay-lock relay))
+                         (prog1 (gethash subid (relay-subs relay))
+                           (remhash subid (relay-subs relay))))))
+             (when (and sub (subscription-on-eose sub))
+               (funcall (subscription-on-eose sub) relay)))))))))
 
 (defun %handle-inbox (hub m)
   (destructuring-bind (id kind &rest data) m
@@ -744,6 +757,10 @@ Returns the subscription."
                  (:pump nil)
                  (:thread (%delivery-start subid on-event on-eose)))))
     (%subscribe relay filters subid on-event on-eose slot)))
+
+(defun relay-has-sub-p (relay subid)
+  "Whether RELAY still holds the subscription SUBID (it has not been CLOSED or unsubscribed)."
+  (bt:with-lock-held ((relay-lock relay)) (and (gethash subid (relay-subs relay)) t)))
 
 (defun unsubscribe (relay subscription-or-id)
   "Close a subscription (by object or subid string)."
