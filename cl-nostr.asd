@@ -31,6 +31,18 @@
   :depends-on ("cl-nostr/core" "seal/http")
   :components ((:module "src" :components ((:file "blossom-fs")))))
 
+(defsystem "cl-nostr/release"
+  :description "Software released in signed events (kind 30078: name, build, SHA-256, servers), and whose
+                releases a machine takes: its owners', those of keys an owner lists, and optionally the key
+                that signed what it was installed from.  No network of its own."
+  :version "0.1.0"
+  :author "ynniv"
+  :license "MIT"
+  :depends-on ("cl-nostr/core")
+  :serial t
+  :components ((:module "src" :serial t
+                :components ((:file "packages-release") (:file "release")))))
+
 (defsystem "cl-nostr/nip44"
   :description "NIP-44 v2 encrypted payloads (secp256k1 ECDH -> HKDF -> ChaCha20 + HMAC-SHA256,
                 base64) on cl-nostr/core and natrium/chacha20 alone."
@@ -70,6 +82,7 @@
   :depends-on ("cl-nostr/core"       ; keys, events, bech32, filters
                "cl-nostr/nip44"      ; NIP-44 v2 payloads
                "cl-nostr/nip46"      ; NIP-46 remote signing
+               "cl-nostr/release"    ; signed releases and whose are taken
                "natrium"             ; the rest of natrium (NIP-59 and the ratchet's primitives)
                "seal/http"           ; HTTP over seal's TLS  (was: dexador -> cl+ssl)
                "cl-base64"           ; base64 for Blossom's authorization header
@@ -102,11 +115,13 @@
                :serial t
                :components ((:file "offline-test")
                             (:file "nip46-test")     ; a bunker and a client, no relay
+                            (:file "release-test")  ; whose releases a machine takes
                             (:file "fake-relay")    ; a NIP-01 relay on 127.0.0.1, for tests
                             (:file "pool-test")     ; the pool against it
                             (:file "cli-test"))))   ; bin/cl-nostr's arguments, in the image
   ;; Each RUN signals an error on a failure: test-op ignores what PERFORM returns.
   :perform (test-op (o c) (uiop:symbol-call :cl-nostr.test :run)
                           (uiop:symbol-call :cl-nostr.nip46-test :run)
+                          (uiop:symbol-call :cl-nostr.release-test :run)
                           (uiop:symbol-call :cl-nostr.pool-test :run)
                           (uiop:symbol-call :cl-nostr.cli-test :run)))
