@@ -6,7 +6,7 @@
 ;;;; with the stored matches and EOSE, forwards new events to matching live subscriptions, and
 ;;;; answers each EVENT with OK (false for an event whose content is "reject").  Filters match on
 ;;;; ids, authors and kinds.  The test can drop every connection (:DROP) to see a client
-;;;; reconnect, and ask for counts (:STATS).  Nothing is left listening after :STOP.
+;;;; reconnect, have it ping every connection (:PING), and ask for counts (:STATS).  Nothing is left listening after :STOP.
 
 (defpackage #:cl-nostr.fake-relay
   (:use #:cl)
@@ -143,6 +143,9 @@
                (when ok
                  (case (first m)
                    (:drop (drop-all) (bobbin:channel-send report (list :dropped)))
+                   (:ping (dolist (c (copy-list conns))
+                            (ignore-errors (write-sequence (%server-frame 9 #()) (second c)) (finish-output (second c))))
+                          (bobbin:channel-send report (list :pinged)))
                    (:notice (dolist (c (copy-list conns))
                               (send c (format nil "[\"NOTICE\",~s]" (second m))))
                             (bobbin:channel-send report (list :noticed)))

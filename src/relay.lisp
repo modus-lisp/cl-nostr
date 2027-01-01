@@ -254,11 +254,15 @@
   (and *fd-stream-fd* (ignore-errors (funcall *fd-stream-fd* stream))))
 
 (defun %ended-p (ws)
-  "True when WS's plain socket is readable although nothing is pending: its peer closed it."
+  "True when WS's plain socket is readable although nothing is pending: its peer closed it.
+   Nothing is pending is asked again once the descriptor is readable: a frame may have come since
+   the caller looked.  Taken for the end, a relay's ping was: the blocking RECEIVE answered it and
+   waited for the next text frame, and until the relay had one to send nothing of ours was sent."
   (let ((s (seal.websocket:websocket-stream ws)))
     (and (not (typep s 'seal:tls-stream))
          (let ((fd (%fd-of s)))
-           (and (integerp fd) (ignore-errors (seal:wait-readable fd 0)))))))
+           (and (integerp fd) (ignore-errors (seal:wait-readable fd 0))))
+         (not (seal.websocket:pending-p ws)))))
 
 (defun %link-main (id url verify timeout cmd inbox state delivery reconnect ping-every
                    retry-first retry-max lost-first lost-max)

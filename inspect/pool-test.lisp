@@ -247,6 +247,27 @@
                                                                       (and th (sb-thread:thread-alive-p th))))))
                                    :pump nil :timeout 5)))
 
+           ;; A ping that arrives between the I/O thread's look for a frame and its look for the relay's
+           ;; end, with nothing behind it: taken for the end, it left the thread in a blocking read until
+           ;; the relay next had an event for us, and nothing we published went out meanwhile.
+           #+sbcl
+           (let ((s (r:connect-relay url1)) (real (fdefinition 'r::%ended-p)) (pinged nil) (ok nil))
+             (unwind-protect
+                  (progn
+                    (setf (fdefinition 'r::%ended-p)
+                          (lambda (ws)
+                            (unless (or pinged (not (eq sb-thread:*current-thread* (r::relay-reader s))))
+                              (setf pinged t)
+                              (fr:fake-relay-command relay1 (list :ping))
+                              (seal:wait-readable (r::%fd-of (seal.websocket:websocket-stream ws)) 5))
+                            (funcall real ws)))
+                    (wait-for (lambda () pinged) :pump nil)
+                    (sleep 0.1)
+                    (r:publish s (ev:build-event kp 1 "after a ping") :on-ok (lambda (a m) (declare (ignore m)) (setf ok (list a))))
+                    (check "a ping just as the link looked for its end holds nothing up" (wait-for (lambda () ok) :timeout 5) (list t)))
+               (setf (fdefinition 'r::%ended-p) real)
+               (r:close-relay s)))
+
            (format t "~&-- NOTICE, a refused connect --~%")
            (let* ((notes '())
                   (rl (r:connect-relay url1 :on-notice (lambda (m) (push m notes)))))
