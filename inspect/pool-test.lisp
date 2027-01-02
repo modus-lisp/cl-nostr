@@ -228,6 +228,32 @@
                     (mapcar #'pool:ack-status (pool:pool-publish-sync p (ev:build-event kp 1 "both") :timeout 5))
                     '(:accepted :accepted)))
 
+           (format t "~&-- a relay that hangs up again and again --~%")
+           (let* ((relay3 (fr:start-fake-relay)) (url3 (url-of relay3))
+                  (stable r::*link-stable-secs*) (link nil))
+             (flet ((redial ()
+                      "Drop the link's relay's connections; seconds until the link is back."
+                      (let ((n (svref (r::relay-state link) r::+st-connects+)) (at (get-internal-real-time)))
+                        (fr:fake-relay-command relay3 (list :drop))
+                        (wait-for (lambda () (> (svref (r::relay-state link) r::+st-connects+) n)) :pump nil :timeout 30)
+                        (/ (- (get-internal-real-time) at) internal-time-units-per-second 1.0))))
+               (unwind-protect
+                    (progn
+                      (setf r::*link-stable-secs* 2
+                            link (r::%start-link url3 :reconnect t :retry-first 0.05 :retry-max 60
+                                                      :lost-first 0.05 :lost-max 0.2))
+                      (wait-for (lambda () (r:relay-connected-p link)) :pump nil)
+                      (sleep 2.5)
+                      (redial)                      ; lost after a stable life: 0.05 seconds
+                      (let ((waits (loop repeat 6 collect (redial))))
+                        (check-true "is dialed less and less often, one good connection before or not"
+                                    (> (car (last waits)) 1.5)))
+                      (sleep 2.5)
+                      (check-true "and soon again once it has stayed up" (< (redial) 1.5)))
+                 (setf r::*link-stable-secs* stable)
+                 (when link (r:close-relay link))
+                 (fr:stop-fake-relay relay3))))
+
            (format t "~&-- pool-unsubscribe --~%")
            (let* ((before (loop for i below r::+delivery-slots+
                                 count (let ((th (svref r::*delivery-threads* i)))

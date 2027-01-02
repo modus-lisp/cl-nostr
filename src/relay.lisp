@@ -343,8 +343,12 @@
                      delay (min cap (* 2 delay))))
              (lost ()
                (close-ws)
-               (when (>= (- (now) opened-at) (* *link-stable-secs* hz))
-                 (setf delay lost-first cap lost-max))
+               ;; The cap goes back up too: after one stable life it stayed at LOST-MAX, and a
+               ;; relay that then hung up 9 seconds into every connection was dialed again every
+               ;; 20 seconds for hours, a TLS handshake each time.
+               (if (>= (- (now) opened-at) (* *link-stable-secs* hz))
+                   (setf delay lost-first cap lost-max)
+                   (setf cap retry-max))
                (if reconnect
                    (progn (set-state +down+) (schedule))
                    (progn (set-state +closed+) (throw 'done nil))))
